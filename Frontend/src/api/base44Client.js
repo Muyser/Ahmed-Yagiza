@@ -1,12 +1,37 @@
-import { createClient } from '@base44/sdk';
-import { appParams } from '@/lib/app-params';
+// src/api/base44Client.js
+const emptyEntity = new Proxy(
+  {},
+  {
+    get() {
+      return {
+        list: async () => [],
+        filter: async () => [],
+        get: async () => null,
+        create: async (data) => data,
+        update: async (_id, data) => data,
+        delete: async () => ({ success: true }),
+        subscribe: () => () => {},
+      };
+    },
+  }
+);
 
-const { appId, token, functionsVersion, appBaseUrl } = appParams;
-
-export const base44 = createClient({
-  appId,
-  token,
-  functionsVersion,
-  serverUrl: '',
-  appBaseUrl
-});
+export const base44 = {
+  entities: emptyEntity,
+  auth: {
+    me: async () => null,
+    isAuthenticated: async () => false,
+    logout: () => {},
+    redirectToLogin: () => {},
+  },
+  appLogs: {
+    logUserInApp: async () => {},
+  },
+  integrations: {
+    Core: {
+      InvokeLLM: async () => null,
+      SendEmail: async () => null,
+      UploadFile: async () => null,
+    },
+  },
+};
