@@ -15,6 +15,14 @@ const CHAT = [
   { n: 'منى', t: 'متحمسون جداً للجزء العملي.' },
 ];
 
+function extractSessionsArray(payload) {
+  if (Array.isArray(payload)) return payload;
+  if (Array.isArray(payload?.sessions)) return payload.sessions;
+  if (Array.isArray(payload?.data)) return payload.data;
+  if (Array.isArray(payload?.data?.sessions)) return payload.data.sessions;
+  return [];
+}
+
 export default function LiveSection() {
   const reduce = useReducedMotion();
   const navigate = useNavigate();
@@ -25,31 +33,41 @@ export default function LiveSection() {
 
     const fetchActiveSession = async () => {
       try {
-        const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
-        const token = userInfo.token || localStorage.getItem('token') || '';
-
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
-        let res = await fetch(`${API_URL}/live-sessions`, { headers });
-
-        if (!res.ok && !token) {
-          res = await fetch(`${API_URL}/live-sessions/public`);
+        let token = '';
+        try {
+          const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
+          token = userInfo?.token || localStorage.getItem('token') || '';
+        } catch {
+          token = '';
         }
 
-        if (!res.ok) return;
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const endpoints = token
+          ? [`${API_URL}/live-sessions`, `${API_URL}/live-sessions/public`]
+          : [`${API_URL}/live-sessions/public`];
 
-        const payload = await res.json();
-        const sessions = Array.isArray(payload)
-          ? payload
-          : payload.sessions || payload.data || [];
+        let sessions = [];
 
-        if (isMounted && sessions.length > 0) {
+        for (const url of endpoints) {
+          const res = await fetch(url, { headers });
+          if (!res.ok) continue;
+
+          const payload = await res.json().catch(() => null);
+          const list = extractSessionsArray(payload);
+          if (list.length > 0) {
+            sessions = list;
+            break;
+          }
+        }
+
+        if (isMounted && Array.isArray(sessions) && sessions.length > 0) {
           const ongoingOrScheduled =
             sessions.find((s) =>
-              ['ongoing', 'scheduled', 'جارية', 'مجدولة'].includes(
-                String(s.status || '').toLowerCase()
+              ['ongoing', 'scheduled', 'active', 'live', 'جارية', 'مجدولة'].includes(
+                String(s?.status || '').toLowerCase()
               )
             ) || sessions[0];
-          setActiveSession(ongoingOrScheduled);
+          setActiveSession(ongoingOrScheduled || null);
         }
       } catch (err) {
         console.error('فشل جلب الجلسة المباشرة:', err);
@@ -71,13 +89,13 @@ export default function LiveSection() {
         state: { session: activeSession },
       });
     } else {
-      navigate('/trainer/sessions');
+      navigate('/student/classroom');
     }
   };
 
   const presenterName = activeSession?.trainer_name || 'أحمد يقظه';
   const sessionLabel = activeSession?.title || 'يتحدث الآن';
-  const isLiveNow = ['ongoing', 'جارية'].includes(
+  const isLiveNow = ['ongoing', 'live', 'جارية'].includes(
     String(activeSession?.status || '').toLowerCase()
   );
 
@@ -96,7 +114,6 @@ export default function LiveSection() {
         />
 
         <div className="relative z-10 grid lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-          {/* العمود النصي */}
           <Reveal className="lg:col-span-6 space-y-5">
             <span className="inline-flex items-center gap-2 rounded-full bg-brand/15 text-brand px-4 py-1.5 text-xs font-semibold shadow-sm">
               القاعة الإلكترونية
@@ -143,7 +160,6 @@ export default function LiveSection() {
             </div>
           </Reveal>
 
-          {/* عمود معاينة القاعة والمحادثة */}
           <Reveal className="lg:col-span-6 max-w-[310px] sm:max-w-md mx-auto w-full space-y-4">
             <div className="relative rounded-2xl overflow-hidden shadow-md hover:shadow-xl transition-shadow duration-300">
               <Image
