@@ -1,0 +1,96 @@
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 210 40% 98%;
+    --foreground: 222 47% 11%;
+    --card: 0 0% 100%;
+    --card-foreground: 222 47% 11%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 222 47% 11%;
+    --primary: 224 76% 33%;
+    --primary-foreground: 210 40% 98%;
+    --secondary: 214 25% 94%;
+    --secondary-foreground: 222 47% 11%;
+    --muted: 214 20% 95%;
+    --muted-foreground: 215 16% 47%;
+    --accent: 43 100% 95%;
+    --accent-foreground: 26 60% 20%;
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 214 30% 91%;
+    --input: 214 25% 88%;
+    --ring: 217 91% 60%;
+    --chart-1: 217 91% 60%;
+    --chart-2: 160 84% 39%;
+    --chart-3: 224 76% 33%;
+    --chart-4: 38 92% 50%;
+    --chart-5: 26 90% 60%;
+    --gold: 38 92% 50%;
+    --brand: 217 91% 60%;
+    --radius: 0.75rem;
+    --font-heading: 'Cairo', ui-sans-serif, system-ui, sans-serif;
+    --font-body: 'Cairo', ui-sans-serif, system-ui, sans-serif;
+    --font-display: 'Cairo', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    --sidebar-background: 222 47% 11%;
+    --sidebar-foreground: 214 25% 88%;
+    --sidebar-primary: 217 91% 60%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 222 40% 16%;
+    --sidebar-accent-foreground: 0 0% 100%;
+    --sidebar-border: 222 30% 18%;
+    --sidebar-ring: 217 91% 60%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  body {
+    @apply bg-background text-foreground font-body antialiased;
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+[id] {
+  scroll-margin-top: 5.5rem;
+}
+
+/* RTL: move dialog/sheet close buttons to the left */
+[dir="rtl"] [role="dialog"] > button.absolute {
+  right: auto;
+  left: 1rem;
+}
+
+.scrollbar-none::-webkit-scrollbar { display: none; }
+.scrollbar-none { scrollbar-width: none; }
+
+@media print {
+  body * { visibility: hidden !important; }
+  .receipt, .receipt * { visibility: visible !important; }
+  .receipt {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 80mm;
+    margin: 0 auto;
+    color: #000;
+  }
+}
