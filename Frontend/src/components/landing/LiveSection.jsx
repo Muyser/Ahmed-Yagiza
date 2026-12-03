@@ -1,12 +1,8 @@
-import { useState, useEffect } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { Mic, Radio, MessageSquare, ArrowLeft } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Image } from '@/components/ui/image';
 import Reveal from '@/components/motion/Reveal';
-import { TRAINER_IMG } from '@/lib/assets';
-
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 const PARTICIPANTS = ['س', 'خ', 'م', 'ي', '+8'];
 const CHAT = [
@@ -15,89 +11,30 @@ const CHAT = [
   { n: 'منى', t: 'متحمسون جداً للجزء العملي.' },
 ];
 
-function extractSessionsArray(payload) {
-  if (Array.isArray(payload)) return payload;
-  if (Array.isArray(payload?.sessions)) return payload.sessions;
-  if (Array.isArray(payload?.data)) return payload.data;
-  if (Array.isArray(payload?.data?.sessions)) return payload.data.sessions;
-  return [];
-}
-
 export default function LiveSection() {
   const reduce = useReducedMotion();
   const navigate = useNavigate();
-  const [activeSession, setActiveSession] = useState(null);
-
-  useEffect(() => {
-    let isMounted = true;
-
-    const fetchActiveSession = async () => {
-      try {
-        let token = '';
-        try {
-          const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
-          token = userInfo?.token || localStorage.getItem('token') || '';
-        } catch {
-          token = '';
-        }
-
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
-        const endpoints = token
-          ? [`${API_URL}/live-sessions`, `${API_URL}/live-sessions/public`]
-          : [`${API_URL}/live-sessions/public`];
-
-        let sessions = [];
-
-        for (const url of endpoints) {
-          const res = await fetch(url, { headers });
-          if (!res.ok) continue;
-
-          const payload = await res.json().catch(() => null);
-          const list = extractSessionsArray(payload);
-          if (list.length > 0) {
-            sessions = list;
-            break;
-          }
-        }
-
-        if (isMounted && Array.isArray(sessions) && sessions.length > 0) {
-          const ongoingOrScheduled =
-            sessions.find((s) =>
-              ['ongoing', 'scheduled', 'active', 'live', 'جارية', 'مجدولة'].includes(
-                String(s?.status || '').toLowerCase()
-              )
-            ) || sessions[0];
-          setActiveSession(ongoingOrScheduled || null);
-        }
-      } catch (err) {
-        console.error('فشل جلب الجلسة المباشرة:', err);
-      }
-    };
-
-    fetchActiveSession();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
-
-  const nextSessionId = activeSession?._id || activeSession?.id || null;
 
   const handleJoinClick = (e) => {
     e.preventDefault();
-    if (nextSessionId) {
-      navigate(`/classroom/${nextSessionId}`, {
-        state: { session: activeSession },
-      });
-    } else {
-      navigate('/student/classroom');
+    let token = '';
+    try {
+      const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
+      token = userInfo?.token || localStorage.getItem('token') || '';
+    } catch {
+      token = '';
     }
+
+    if (!token) {
+      navigate('/login', { state: { from: '/student/classroom' } });
+      return;
+    }
+
+    navigate('/student/classroom');
   };
 
-  const presenterName = activeSession?.trainer_name || 'أحمد يقظه';
-  const sessionLabel = activeSession?.title || 'يتحدث الآن';
-  const isLiveNow = ['ongoing', 'live', 'جارية'].includes(
-    String(activeSession?.status || '').toLowerCase()
-  );
+  const presenterName = 'أحمد يقظه';
+  const sessionLabel = 'يتحدث الآن';
 
   return (
     <section id="live" className="py-20 sm:py-28 px-4 sm:px-6">
@@ -114,6 +51,7 @@ export default function LiveSection() {
         />
 
         <div className="relative z-10 grid lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+          {/* العمود النصي */}
           <Reveal className="lg:col-span-6 space-y-5">
             <span className="inline-flex items-center gap-2 rounded-full bg-brand/15 text-brand px-4 py-1.5 text-xs font-semibold shadow-sm">
               القاعة الإلكترونية
@@ -160,16 +98,17 @@ export default function LiveSection() {
             </div>
           </Reveal>
 
+          {/* عمود معاينة القاعة والمحادثة */}
           <Reveal className="lg:col-span-6 max-w-[310px] sm:max-w-md mx-auto w-full space-y-4">
-            <div className="relative rounded-2xl overflow-hidden shadow-md hover:shadow-xl transition-shadow duration-300">
+            <div className="relative rounded-2xl overflow-hidden shadow-md hover:shadow-xl transition-shadow duration-300 h-52 sm:h-60">
               <Image
-                src={TRAINER_IMG}
+                src="./live.jpeg"
                 alt="جلسة تدريب مباشرة"
-                className="w-full h-36 sm:h-40 object-cover object-top"
+                className="w-full h-full object-cover object-top"
               />
               <span className="absolute top-3 right-3 rounded-full bg-destructive px-2.5 py-0.5 text-[11px] font-bold flex items-center gap-1.5 shadow-sm">
                 <span className="h-1.5 w-1.5 rounded-full bg-card animate-pulse" />
-                {isLiveNow ? 'مباشر الآن' : 'مباشر'}
+                مباشر
               </span>
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-foreground/95 via-foreground/65 to-transparent p-3.5 pt-10 flex items-center justify-between">
                 <div>
