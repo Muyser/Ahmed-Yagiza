@@ -5,7 +5,26 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/use-toast';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/+$/, '');
+
+const getAuthToken = () => {
+  try {
+    const rawInfo = localStorage.getItem('userInfo');
+    const parsedInfo = rawInfo ? JSON.parse(rawInfo) : {};
+    const rawUser = localStorage.getItem('user');
+    const parsedUser = rawUser ? JSON.parse(rawUser) : {};
+    return (
+      parsedInfo?.token ||
+      parsedInfo?.accessToken ||
+      parsedUser?.token ||
+      localStorage.getItem('token') ||
+      localStorage.getItem('authToken') ||
+      ''
+    );
+  } catch {
+    return localStorage.getItem('token') || localStorage.getItem('authToken') || '';
+  }
+};
 
 export default function StudentClassroomEntry() {
   const navigate = useNavigate();
@@ -27,8 +46,7 @@ export default function StudentClassroomEntry() {
 
     setSubmitting(true);
     try {
-      const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
-      const token = userInfo.token || localStorage.getItem('token') || '';
+      const token = getAuthToken();
       const headers = token ? { Authorization: `Bearer ${token}` } : {};
 
       const res = await fetch(
@@ -63,6 +81,8 @@ export default function StudentClassroomEntry() {
         state: {
           session: foundSession,
           studentRoomKey: cleanCode,
+          hasFullAccess: false,
+          isStudentView: true,
         },
       });
     } catch (err) {

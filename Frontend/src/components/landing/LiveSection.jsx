@@ -11,22 +11,48 @@ const CHAT = [
   { n: 'منى', t: 'متحمسون جداً للجزء العملي.' },
 ];
 
+const readStoredAuth = () => {
+  try {
+    const rawInfo = localStorage.getItem('userInfo');
+    const parsedInfo = rawInfo ? JSON.parse(rawInfo) : {};
+    const rawUser = localStorage.getItem('user');
+    const parsedUser = rawUser ? JSON.parse(rawUser) : {};
+    const mergedUser = {
+      ...(parsedUser?.user || parsedUser || {}),
+      ...(parsedInfo?.user || parsedInfo || {}),
+    };
+    const token =
+      parsedInfo?.token ||
+      parsedUser?.token ||
+      localStorage.getItem('token') ||
+      localStorage.getItem('authToken') ||
+      '';
+    return { token: Boolean(token), role: mergedUser?.role || 'student' };
+  } catch {
+    return { token: false, role: 'student' };
+  }
+};
+
 export default function LiveSection() {
   const reduce = useReducedMotion();
   const navigate = useNavigate();
 
   const handleJoinClick = (e) => {
     e.preventDefault();
-    let token = '';
-    try {
-      const userInfo = JSON.parse(localStorage.getItem('userInfo') || '{}');
-      token = userInfo?.token || localStorage.getItem('token') || '';
-    } catch {
-      token = '';
-    }
+    const { token, role } = readStoredAuth();
 
     if (!token) {
       navigate('/login', { state: { from: '/student/classroom' } });
+      return;
+    }
+
+    if (role === 'admin') {
+      navigate('/admin/sessions');
+      return;
+    }
+
+    if (role === 'trainer') {
+      navigate('/trainer/sessions');
       return;
     }
 
@@ -70,7 +96,7 @@ export default function LiveSection() {
                 <span className="h-7 w-7 rounded-lg bg-chart-2/15 text-chart-2 grid place-items-center shrink-0">
                   <Mic className="h-4 w-4" />
                 </span>
-                <span>مشاركة شاشة وعرض ملفات وصوت مع إدارة كاملة للمشاركين</span>
+                <span>مشاركة شاشة واحدة واضحة وصوت مع إدارة كاملة للمشاركين</span>
               </li>
               <li className="flex items-center gap-2.5">
                 <span className="h-7 w-7 rounded-lg bg-chart-2/15 text-chart-2 grid place-items-center shrink-0">

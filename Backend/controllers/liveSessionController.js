@@ -1,8 +1,10 @@
 import { v2 as cloudinary } from 'cloudinary';
 import streamifier from 'streamifier';
+import mongoose from 'mongoose';
 import LiveSession from '../models/LiveSession.js';
 import Booking from '../models/Booking.js';
 import Notification from '../models/Notification.js';
+import User from '../models/User.js';
 
 const APPROVED_BOOKING_STATUSES = [
   'approved',
@@ -14,10 +16,18 @@ const APPROVED_BOOKING_STATUSES = [
   'مقبول'
 ];
 
-const isTrainerOrAdmin = (session, user) => {
+const isAdminUser = (user) => Boolean(user && user.role === 'admin');
+
+const isAssignedTrainer = (session, user) => {
+  if (!user || !session?.trainer_id) return false;
+  return session.trainer_id.toString() === user._id.toString();
+};
+
+// صلاحيات التحكم الكاملة للغرفة: للمدير أو للمدرب المعيّن/الحاجز للجلسة فقط (الطالب لا يملك صلاحيات كاملة)
+const hasFullRoomAccess = (session, user) => {
   if (!user) return false;
-  if (user.role === 'admin') return true;
-  return session.trainer_id && session.trainer_id.toString() === user._id.toString();
+  if (user.role === 'student') return false;
+  return isAdminUser(user) || isAssignedTrainer(session, user);
 };
 
 const emitToSession = (req, sessionId, eventName, payload) => {
@@ -25,6 +35,47 @@ const emitToSession = (req, sessionId, eventName, payload) => {
   if (io) {
     io.to(`session:${sessionId}`).emit(eventName, payload);
   }
+};
+
+const buildAttendanceSummary = (attendance = []) => {
+  const nowMs = Date.now();
+
+  const records = (Array.isArray(attendance) ? attendance : []).map((entry) => {
+    const joinedAt = entry.joined_at ? new Date(entry.joined_at) : null;
+    const leftAt = entry.left_at ? new Date(entry.left_at) : null;
+    const isOnline = Boolean(joinedAt && !leftAt);
+
+    let stayMinutes = Number(entry.stay_duration_minutes || 0);
+    if (joinedAt) {
+      const endMs = leftAt ? leftAt.getTime() : nowMs;
+      stayMinutes = Math.max(0, Math.round((endMs - joinedAt.getTime()) / 60000));
+    }
+
+    return {
+      _id: entry._id,
+      user_id: entry.user_id,
+      user_name: entry.user_name || 'مشارك',
+      role: entry.role || 'student',
+      is_online: isOnline,
+      joined_at: joinedAt,
+      left_at: leftAt,
+      stay_duration_minutes: stayMinutes
+    };
+  });
+
+  const activeStudents = records.filter(
+    (r) => r.role === 'student' && r.is_online
+  );
+  const allStudents = records.filter((r) => r.role === 'student');
+
+  return {
+    records,
+    total_participants: records.length,
+    online_count: records.filter((r) => r.is_online).length,
+    total_students: allStudents.length,
+    online_students_count: activeStudents.length,
+    online_students: activeStudents
+  };
 };
 
 const uploadBufferToCloudinary = (file) => {
@@ -89,11 +140,36 @@ const finalizeAttendanceEntry = (entry, leftTime = new Date()) => {
   }
 };
 
-// 1. جلب كافة الجلسات (المدير يرى الكل، المدرب يرى جلساته المعتمدة فقط)
+const upsertAttendanceEntry = (session, user, joinedAt = new Date()) => {
+  const userIdStr = user._id.toString();
+  const participantName = user.full_name || user.name || 'مستخدم';
+  const idx = session.attendance.findIndex(
+    (att) => att.user_id && att.user_id.toString() === userIdStr
+  );
+
+  if (idx > -1) {
+    session.attendance[idx].user_name = participantName;
+    session.attendance[idx].role = user.role;
+    session.attendance[idx].joined_at = joinedAt;
+    session.attendance[idx].left_at = null;
+    session.attendance[idx].stay_duration_minutes = 0;
+  } else {
+    session.attendance.push({
+      user_id: user._id,
+      user_name: participantName,
+      role: user.role,
+      joined_at: joinedAt,
+      left_at: null,
+      stay_duration_minutes: 0
+    });
+  }
+};
+
+// 1. جلب كافة الجلسات (المدير يرى الكل، المدرب يرى جلساته فقط)
 export const getAllLiveSessions = async (req, res) => {
   try {
     let query = {};
-    if (req.user.role !== 'admin') {
+    if (!isAdminUser(req.user)) {
       query.trainer_id = req.user._id;
     }
 
@@ -106,10 +182,34 @@ export const getAllLiveSessions = async (req, res) => {
   }
 };
 
+// جلب سجل الحضور والانصراف المباشر للجلسة (للمدير أو المدرب المعيّن فقط)
+export const getSessionAttendance = async (req, res) => {
+  try {
+    const session = await LiveSession.findById(req.params.id);
+    if (!session) {
+      return res.status(404).json({ message: 'الجلسة المباشرة غير موجودة' });
+    }
+
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'سجل الحضور متاح للمدير أو المدرب المكلف بالجلسة فقط'
+      });
+    }
+
+    const summary = buildAttendanceSummary(session.attendance);
+    res.status(200).json({
+      sessionId: session._id,
+      ...summary
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message || 'Server error while fetching attendance' });
+  }
+};
+
 // فتح الغرفة للمدير مباشرة مع إمكانية تعيين أو توليد مفتاح الدخول (room_code) للطلاب
 export const openRoomForAdmin = async (req, res) => {
   try {
-    if (req.user.role !== 'admin') {
+    if (!isAdminUser(req.user)) {
       return res.status(403).json({ message: 'هذا الإجراء مخصص للمدير فقط' });
     }
 
@@ -132,37 +232,25 @@ export const openRoomForAdmin = async (req, res) => {
     }
 
     const now = new Date();
-    const adminAttendanceIndex = session.attendance.findIndex(
-      (att) => att.user_id && att.user_id.toString() === req.user._id.toString()
-    );
-
-    if (adminAttendanceIndex > -1) {
-      session.attendance[adminAttendanceIndex].joined_at = now;
-      session.attendance[adminAttendanceIndex].left_at = null;
-      session.attendance[adminAttendanceIndex].stay_duration_minutes = 0;
-    } else {
-      session.attendance.push({
-        user_id: req.user._id,
-        user_name: req.user.full_name || req.user.name || 'المدير',
-        role: 'admin',
-        joined_at: now,
-        left_at: null,
-        stay_duration_minutes: 0
-      });
-    }
+    upsertAttendanceEntry(session, req.user, now);
 
     await session.save();
+    const attendanceSummary = buildAttendanceSummary(session.attendance);
+
     emitToSession(req, session._id, 'session:room-opened', {
       sessionId: session._id,
       status: session.status,
-      room_code: session.room_code
+      room_code: session.room_code,
+      attendance: attendanceSummary
     });
 
     res.status(200).json({
       message: 'تم فتح الغرفة للمدير بنجاح، يرجى تزويد الطلاب بمفتاح الدخول',
       room_key: session.room_code,
       is_host: true,
+      has_full_access: true,
       joined_at: now,
+      attendance: attendanceSummary,
       session
     });
   } catch (error) {
@@ -174,7 +262,7 @@ export const openRoomForAdmin = async (req, res) => {
 export const joinLiveSession = async (req, res) => {
   try {
     const { id } = req.params;
-    const { room_code } = req.body;
+    const { room_code } = req.body || {};
     const userId = req.user._id;
     const userRole = req.user.role;
 
@@ -183,15 +271,16 @@ export const joinLiveSession = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة المباشرة غير موجودة' });
     }
 
-    const isTrainer = session.trainer_id.toString() === userId.toString();
-    let hasFullTrainerAccess = userRole === 'admin' || isTrainer;
+    const isAdmin = isAdminUser(req.user);
+    const isTrainer = isAssignedTrainer(session, req.user);
+    let hasFullAccess = isAdmin || isTrainer;
 
     if (isTrainer && session.booking_id) {
       const booking = await Booking.findById(session.booking_id);
       if (booking && booking.status) {
         const normalizedStatus = String(booking.status).trim().toLowerCase();
-        hasFullTrainerAccess = APPROVED_BOOKING_STATUSES.includes(normalizedStatus);
-        if (!hasFullTrainerAccess && userRole !== 'admin') {
+        hasFullAccess = APPROVED_BOOKING_STATUSES.includes(normalizedStatus);
+        if (!hasFullAccess && !isAdmin) {
           return res.status(403).json({
             message: 'عذراً، يجب اعتماد حجز القاعة أولاً لمنحك الصلاحيات الكاملة للجلسة.'
           });
@@ -200,8 +289,9 @@ export const joinLiveSession = async (req, res) => {
     }
 
     // المدير مستثنى من القيود الزمنية ومفاتيح الدخول
-    if (userRole !== 'admin') {
+    if (!isAdmin) {
       if (!isTrainer) {
+        // الطالب أو غير المدرب لا يملك صلاحيات كاملة ويتحقق من رمز الدخول
         const providedKey = String(room_code || '').trim();
         const expectedKey = String(session.room_code || '').trim();
         if (!providedKey || !expectedKey || providedKey !== expectedKey) {
@@ -235,27 +325,10 @@ export const joinLiveSession = async (req, res) => {
 
     const now = new Date();
     const participantName = req.user.full_name || req.user.name || 'مستخدم';
-    const existingAttendanceIndex = session.attendance.findIndex(
-      (att) => att.user_id && att.user_id.toString() === userId.toString()
-    );
-
-    if (existingAttendanceIndex > -1) {
-      session.attendance[existingAttendanceIndex].joined_at = now;
-      session.attendance[existingAttendanceIndex].left_at = null;
-      session.attendance[existingAttendanceIndex].stay_duration_minutes = 0;
-    } else {
-      session.attendance.push({
-        user_id: userId,
-        user_name: participantName,
-        role: userRole,
-        joined_at: now,
-        left_at: null,
-        stay_duration_minutes: 0
-      });
-    }
+    upsertAttendanceEntry(session, req.user, now);
 
     if (isTrainer) {
-      session.has_full_trainer_access = hasFullTrainerAccess;
+      session.has_full_trainer_access = hasFullAccess;
     }
 
     if (session.status === 'scheduled' || session.status === 'مجدولة') {
@@ -263,18 +336,25 @@ export const joinLiveSession = async (req, res) => {
     }
 
     await session.save();
+    const attendanceSummary = buildAttendanceSummary(session.attendance);
+
     emitToSession(req, session._id, 'session:participant-joined', {
       sessionId: session._id,
       user_id: userId,
       user_name: participantName,
       role: userRole,
-      joined_at: now
+      is_online: true,
+      joined_at: now,
+      left_at: null,
+      attendance: attendanceSummary
     });
 
     res.status(200).json({
       message: 'تم التحقق بنجاح والدخول إلى القاعة',
-      is_host: hasFullTrainerAccess,
+      is_host: hasFullAccess,
+      has_full_access: hasFullAccess,
       joined_at: now,
+      attendance: attendanceSummary,
       session
     });
   } catch (error) {
@@ -312,17 +392,24 @@ export const leaveLiveSession = async (req, res) => {
     }
 
     await session.save();
+    const attendanceSummary = buildAttendanceSummary(session.attendance);
+
     emitToSession(req, session._id, 'session:participant-left', {
       sessionId: session._id,
       user_id: userId,
+      user_name: entry?.user_name || req.user.full_name || req.user.name || 'مشارك',
+      role: entry?.role || req.user.role,
+      is_online: false,
       left_at: leftAt,
-      stay_duration_minutes: entry ? entry.stay_duration_minutes : 0
+      stay_duration_minutes: entry ? entry.stay_duration_minutes : 0,
+      attendance: attendanceSummary
     });
 
     res.status(200).json({
       message: 'تم تسجيل وقت الخروج بنجاح',
       left_at: leftAt,
       stay_duration_minutes: entry ? entry.stay_duration_minutes : 0,
+      attendance: attendanceSummary,
       session
     });
   } catch (error) {
@@ -330,13 +417,18 @@ export const leaveLiveSession = async (req, res) => {
   }
 };
 
-// 3. إنشاء جلسة جديدة بواسطة المدير (Admin) مع توليد رمز دخول تلقائي أو يدوي
+// 3. إنشاء جلسة جديدة بواسطة المدير (Admin) لمدرب مسجل في قاعدة البيانات أو لنفسه
 export const createLiveSession = async (req, res) => {
   try {
+    if (!isAdminUser(req.user)) {
+      return res.status(403).json({ message: 'إنشاء الجلسات مخصص للمدير فقط' });
+    }
+
     const {
       title,
       trainer_id,
       trainer_name,
+      host_mode,
       booking_id,
       date,
       start_time,
@@ -346,15 +438,57 @@ export const createLiveSession = async (req, res) => {
       notes
     } = req.body;
 
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ message: 'يرجى إدخال عنوان الجلسة' });
+    }
+
+    let resolvedTrainerId = req.user._id;
+    let resolvedTrainerName =
+      req.user.full_name || req.user.name || trainer_name || 'المدير';
+    let isSelfRoom = host_mode === 'self' || !trainer_id;
+
+    if (!isSelfRoom) {
+      if (!mongoose.Types.ObjectId.isValid(trainer_id)) {
+        return res.status(400).json({ message: 'معرّف المدرب غير صالح' });
+      }
+
+      const registeredTrainer = await User.findById(trainer_id).select(
+        'full_name name role status'
+      );
+
+      if (!registeredTrainer) {
+        return res.status(404).json({
+          message: 'المدرب المحدد غير مسجل في قاعدة البيانات'
+        });
+      }
+
+      const isSameAsAdmin =
+        registeredTrainer._id.toString() === req.user._id.toString();
+
+      if (!isSameAsAdmin && registeredTrainer.role !== 'trainer') {
+        return res.status(400).json({
+          message: 'المستخدم المحدد ليس مسجلاً كمدرب في النظام'
+        });
+      }
+
+      resolvedTrainerId = registeredTrainer._id;
+      resolvedTrainerName =
+        registeredTrainer.full_name ||
+        registeredTrainer.name ||
+        trainer_name ||
+        'مدرب';
+      isSelfRoom = isSameAsAdmin;
+    }
+
     const generatedRoomCode =
       room_code && String(room_code).trim()
         ? String(room_code).trim()
         : Math.floor(1000 + Math.random() * 9000).toString();
 
     const newSession = new LiveSession({
-      title,
-      trainer_id,
-      trainer_name: trainer_name || '',
+      title: String(title).trim(),
+      trainer_id: resolvedTrainerId,
+      trainer_name: resolvedTrainerName,
       booking_id: booking_id || null,
       has_full_trainer_access: true,
       date,
@@ -368,16 +502,21 @@ export const createLiveSession = async (req, res) => {
 
     await newSession.save();
 
-    await Notification.create({
-      user_id: trainer_id,
-      title: 'تم اعتماد جدولتك ورمز دخول القاعة',
-      body: `تم جدولة جلستك "${title}" بتاريخ ${date}. رمز دخول القاعة الخاص بك هو: ${generatedRoomCode}`,
-      type: 'session',
-      link: '/trainer/sessions'
-    });
+    if (!isSelfRoom) {
+      await Notification.create({
+        user_id: resolvedTrainerId,
+        title: 'تم اعتماد جدولتك ورمز دخول القاعة',
+        body: `تم جدولة جلستك "${title}" بتاريخ ${date}. رمز دخول القاعة الخاص بك هو: ${generatedRoomCode}`,
+        type: 'session',
+        link: '/trainer/sessions'
+      });
+    }
 
     res.status(201).json({
-      message: 'تم إنشاء الجلسة بنجاح وتوليد رمز الدخول',
+      message: isSelfRoom
+        ? 'تم إنشاء الغرفة للمدير بنجاح وتوليد رمز الدخول'
+        : 'تم إنشاء الجلسة للمدرب بنجاح وتوليد رمز الدخول',
+      is_self_room: isSelfRoom,
       data: newSession
     });
   } catch (error) {
@@ -385,7 +524,7 @@ export const createLiveSession = async (req, res) => {
   }
 };
 
-// 4. تحديث إعدادات الغرفة أو أدوات التحكم (كتم الدردشة، كتم الصوت، مشاركة الشاشة للطلاب، إلخ)
+// 4. تحديث إعدادات الغرفة أو أدوات التحكم (للمدير أو المدرب المكلف فقط)
 export const updateLiveSession = async (req, res) => {
   try {
     const session = await LiveSession.findById(req.params.id);
@@ -393,8 +532,8 @@ export const updateLiveSession = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    if (!isTrainerOrAdmin(session, req.user)) {
-      return res.status(403).json({ message: 'غير مطلع على صلاحية التعديل' });
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({ message: 'غير مصرح لك بتعديل إعدادات الغرفة' });
     }
 
     const updatedSession = await LiveSession.findByIdAndUpdate(
@@ -420,37 +559,52 @@ export const updateLiveSession = async (req, res) => {
   }
 };
 
-// بدء أو إيقاف مشاركة الشاشة (عرض سطح المكتب / نافذة / عرض تقديمي / ملف)
+// بدء أو إيقاف مشاركة الشاشة (عرض بث مباشر واحد فقط بدون رفع صور)
 export const updateScreenShare = async (req, res) => {
   try {
-    const { is_sharing, share_type } = req.body;
+    const { is_sharing, share_type, stream_id } = req.body || {};
     const session = await LiveSession.findById(req.params.id);
     if (!session) {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    const canShare =
-      isTrainerOrAdmin(session, req.user) || Boolean(session.allow_student_screen_share);
-
-    if (!canShare) {
-      return res.status(403).json({ message: 'مشاركة الشاشة متاحة للمدرب فقط حالياً' });
+    // مشاركة الشاشة متاحة للمدير أو المدرب المكلف بالجلسة فقط لضمان بث واحد واضح ومنضبط
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'مشاركة الشاشة متاحة للمدير أو المدرب المكلف بالجلسة فقط'
+      });
     }
 
     const now = new Date();
+    const presenterIdStr = req.user._id.toString();
+
     if (is_sharing) {
+      // منع تعدد مشاركات الشاشة: إن كان هناك مشارك آخر نشط لا يُسمح بتراكب بثين
+      if (
+        session.screen_share?.is_sharing &&
+        session.screen_share.presenter_id &&
+        session.screen_share.presenter_id.toString() !== presenterIdStr
+      ) {
+        return res.status(409).json({
+          message: 'يوجد بث مشاركة شاشة نشط حالياً. يرجى إيقافه أولاً.'
+        });
+      }
+
       session.screen_share = {
         is_sharing: true,
         presenter_id: req.user._id,
         presenter_name: req.user.full_name || req.user.name || 'المدرب',
-        share_type: share_type || 'screen',
+        share_type: share_type === 'window' || share_type === 'tab' ? share_type : 'screen',
+        stream_id: stream_id ? String(stream_id).trim() : `stream_${session._id}_${presenterIdStr}`,
         started_at: now,
         stopped_at: null
       };
     } else {
       session.screen_share = {
-        ...session.screen_share.toObject?.(),
+        ...(session.screen_share?.toObject?.() || {}),
         is_sharing: false,
         share_type: 'none',
+        stream_id: '',
         stopped_at: now
       };
     }
@@ -458,11 +612,13 @@ export const updateScreenShare = async (req, res) => {
     await session.save();
     emitToSession(req, session._id, 'session:screen-share', {
       sessionId: session._id,
+      single_stream_only: true,
       screen_share: session.screen_share
     });
 
     res.status(200).json({
       message: is_sharing ? 'تم بدء مشاركة الشاشة' : 'تم إيقاف مشاركة الشاشة',
+      single_stream_only: true,
       screen_share: session.screen_share,
       data: session
     });
@@ -479,7 +635,7 @@ export const sendSessionMessage = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    const hostAccess = isTrainerOrAdmin(session, req.user);
+    const hostAccess = hasFullRoomAccess(session, req.user);
     if (!session.is_chat_enabled && !hostAccess) {
       return res.status(403).json({ message: 'الدردشة معطلة حالياً من قبل المدرب' });
     }
@@ -532,7 +688,7 @@ export const sendSessionMessage = async (req, res) => {
   }
 };
 
-// إرسال تفاعل فوري (Emoji Reaction) داخل القاعة بأسلوب Google Meet
+// إرسال تفاعل فوري (Emoji Reaction) داخل القاعة
 export const sendSessionReaction = async (req, res) => {
   try {
     const { emoji } = req.body || {};
@@ -564,7 +720,7 @@ export const sendSessionReaction = async (req, res) => {
   }
 };
 
-// ضبط أو إيقاف مؤقت المهام (دقيقتان أو 5 دقائق أو مدة مخصصة)
+// ضبط أو إيقاف مؤقت المهام (للمدير أو المدرب المكلف فقط)
 export const setTaskTimer = async (req, res) => {
   try {
     const session = await LiveSession.findById(req.params.id);
@@ -572,8 +728,10 @@ export const setTaskTimer = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    if (!isTrainerOrAdmin(session, req.user)) {
-      return res.status(403).json({ message: 'التحكم بمؤقت المهام متاح للمدرب فقط' });
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'التحكم بمؤقت المهام متاح للمدير أو المدرب المكلف فقط'
+      });
     }
 
     const { title, duration_minutes, duration_seconds, action } = req.body;
@@ -624,7 +782,7 @@ export const setTaskTimer = async (req, res) => {
   }
 };
 
-// إنشاء استطلاع سريع / اختبار فهم أثناء الجلسة
+// إنشاء استطلاع سريع / اختبار فهم أثناء الجلسة (للمدير أو المدرب المكلف فقط)
 export const createSessionPoll = async (req, res) => {
   try {
     const session = await LiveSession.findById(req.params.id);
@@ -632,8 +790,10 @@ export const createSessionPoll = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    if (!isTrainerOrAdmin(session, req.user)) {
-      return res.status(403).json({ message: 'إنشاء الاستطلاعات متاح للمدرب فقط' });
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'إنشاء الاستطلاعات متاح للمدير أو المدرب المكلف فقط'
+      });
     }
 
     const { question, poll_type, options } = req.body;
@@ -798,7 +958,7 @@ export const resolveRaisedHand = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    if (!isTrainerOrAdmin(session, req.user)) {
+    if (!hasFullRoomAccess(session, req.user)) {
       return res.status(403).json({ message: 'غير مصرح لك بإدارة قائمة رفع اليد' });
     }
 
@@ -834,8 +994,10 @@ export const updateSessionNotes = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    if (!isTrainerOrAdmin(session, req.user)) {
-      return res.status(403).json({ message: 'تعديل ملاحظات الجلسة متاح للمدرب فقط' });
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'تعديل ملاحظات الجلسة متاح للمدير أو المدرب المكلف فقط'
+      });
     }
 
     if (typeof notes === 'string') {
@@ -871,8 +1033,10 @@ export const endLiveSession = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    if (!isTrainerOrAdmin(session, req.user)) {
-      return res.status(403).json({ message: 'إنهاء الجلسة متاح للمدرب أو المدير فقط' });
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'إنهاء الجلسة متاح للمدير أو المدرب المكلف فقط'
+      });
     }
 
     const endedAt = new Date();
@@ -883,9 +1047,10 @@ export const endLiveSession = async (req, res) => {
     });
 
     session.screen_share = {
-      ...session.screen_share.toObject?.(),
+      ...(session.screen_share?.toObject?.() || {}),
       is_sharing: false,
       share_type: 'none',
+      stream_id: '',
       stopped_at: endedAt
     };
     session.active_task_timer.is_running = false;
@@ -894,15 +1059,19 @@ export const endLiveSession = async (req, res) => {
     session.status = 'completed';
 
     await session.save();
+    const attendanceSummary = buildAttendanceSummary(session.attendance);
+
     emitToSession(req, session._id, 'session:ended', {
       sessionId: session._id,
       ended_at: endedAt,
-      status: session.status
+      status: session.status,
+      attendance: attendanceSummary
     });
 
     res.status(200).json({
       message: 'تم إنهاء الجلسة وتسجيل أوقات الخروج بنجاح',
       ended_at: endedAt,
+      attendance: attendanceSummary,
       data: session
     });
   } catch (error) {
@@ -913,6 +1082,10 @@ export const endLiveSession = async (req, res) => {
 // 5. حذف الجلسة بواسطة المدير
 export const deleteLiveSession = async (req, res) => {
   try {
+    if (!isAdminUser(req.user)) {
+      return res.status(403).json({ message: 'حذف الجلسات مخصص للمدير فقط' });
+    }
+
     const session = await LiveSession.findById(req.params.id);
     if (!session) {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
@@ -924,6 +1097,7 @@ export const deleteLiveSession = async (req, res) => {
     res.status(500).json({ message: error.message || 'Server error while deleting live session' });
   }
 };
+
 // البحث عن الجلسة المباشرة عبر رمز الدخول (PIN / room_code) للطلاب
 export const findSessionByRoomCode = async (req, res) => {
   try {

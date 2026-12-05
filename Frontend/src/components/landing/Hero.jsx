@@ -93,15 +93,17 @@ export default function Hero() {
           initial={reduce ? false : { opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.7, ease: 'easeOut' }}
-          className="relative max-w-[310px] sm:max-w-none mx-auto w-full"
+          className="relative max-w-[340px] sm:max-w-[460px] lg:max-w-[500px] mx-auto w-full"
         >
           <div className="pointer-events-none absolute -inset-4 sm:-inset-5 bg-gradient-to-tr from-brand/25 via-transparent to-gold/20 blur-2xl rounded-[3rem]" />
 
-          <div className="relative rounded-[2rem] sm:rounded-[2.5rem] overflow-hidden border border-border/60 shadow-2xl bg-card">
+          <div className="relative aspect-square w-full rounded-[2rem] sm:rounded-[2.5rem] overflow-hidden border border-border/60 shadow-2xl bg-card">
             <Image
               src="./logoY.png"
               alt="المدرب أحمد يقظة"
-              className="w-full h-[340px] sm:h-[520px] object-cover transition-transform duration-700 ease-out hover:scale-105"
+              width={1080}
+              height={1080}
+              className="h-full w-full object-cover object-center transition-transform duration-700 ease-out hover:scale-105"
             />
           </div>
 

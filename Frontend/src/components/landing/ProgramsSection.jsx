@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react";
-import { motion } from "framer-motion";
+import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "react-router-dom";
-import { ArrowLeft, CheckCircle, Lock, Sparkles } from "lucide-react";
+import { ArrowLeft, Lock, Sparkles, X, ZoomIn } from "lucide-react";
 import { stagger, viewportOnce, reveal } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 import Skeleton from "@/components/shared/Skeleton";
@@ -10,24 +10,8 @@ import SectionTitle from "./SectionTitle";
 import ProgramCard from "./ProgramCard";
 
 const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
-
-// مكون فرعي لعرض شارة الحالة (منشور / معتمد / إلخ)
-export function ProgramStatusBadge({ status }) {
-  if (status === "منشور") {
-    return (
-      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 shadow-sm">
-        <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-        منشور
-      </span>
-    );
-  }
-
-  return (
-    <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-gray-50 text-gray-700 shadow-sm">
-      {status}
-    </span>
-  );
-}
+const fallbackProgramImage =
+  "https://via.placeholder.com/1080x1080?text=Program";
 
 // شارة تفاعلية توضح ما إذا كان التسجيل مفتوحاً أو مغلقاً للبرنامج
 export function RegistrationStatusBadge({ isOpen }) {
@@ -55,6 +39,7 @@ export function RegistrationStatusBadge({ isOpen }) {
 export default function ProgramsSection({ limit }) {
   const [programs, setPrograms] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [previewProgram, setPreviewProgram] = useState(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -68,7 +53,11 @@ export default function ProgramsSection({ limit }) {
         const data = await res.json();
         const items = Array.isArray(data)
           ? data
-          : data.items || data.data || [];
+          : Array.isArray(data?.items)
+            ? data.items
+            : Array.isArray(data?.data)
+              ? data.data
+              : [];
 
         if (isMounted) {
           setPrograms(items);
@@ -87,15 +76,41 @@ export default function ProgramsSection({ limit }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (!previewProgram) return;
+
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setPreviewProgram(null);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [previewProgram]);
+
+  const handleCardImageClick = (e, program) => {
+    const clickedImage = e.target.closest("img");
+    if (!clickedImage) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setPreviewProgram(program);
+  };
+
   // الفلترة الصارمة: نوع 'دورة_تدريبية' + حالة 'منشور' فقط
-  const active = programs
+  const safePrograms = Array.isArray(programs) ? programs : [];
+  const active = safePrograms
     .filter(
       (p) =>
+        p &&
         p.is_active !== false &&
         p.type === "دورة_تدريبية" &&
         p.status === "منشور",
     )
     .slice(0, limit);
+
+  const previewImageSrc =
+    previewProgram?.image_url || fallbackProgramImage;
 
   return (
     <section id="programs" className="py-20 sm:py-28 px-4 sm:px-6">
@@ -148,10 +163,24 @@ export default function ProgramsSection({ limit }) {
                     )}
                   >
                     <div className="absolute top-4 right-4 left-4 z-10 flex items-center justify-between gap-2 pointer-events-none">
-                      <ProgramStatusBadge status={p.status} />
                       <RegistrationStatusBadge isOpen={isRegistrationOpen} />
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPreviewProgram(p);
+                        }}
+                        aria-label={`عرض صورة ${p.title || "البرنامج"} كاملة`}
+                        className="pointer-events-auto inline-flex items-center gap-1 rounded-full bg-black/70 hover:bg-black/85 text-white px-2.5 py-1 text-[11px] font-medium backdrop-blur-xs shadow-sm transition-colors cursor-pointer"
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" />
+                        <span>تكبير</span>
+                      </button>
                     </div>
-                    <div className="flex-1 flex flex-col">
+                    <div
+                      onClickCapture={(e) => handleCardImageClick(e, p)}
+                      className="flex-1 flex flex-col"
+                    >
                       <ProgramCard p={p} />
                     </div>
                   </motion.div>
@@ -173,6 +202,45 @@ export default function ProgramsSection({ limit }) {
           </>
         )}
       </div>
+
+      {/* نافذة عرض الصورة الكاملة بوضوح */}
+      <AnimatePresence>
+        {previewProgram && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setPreviewProgram(null)}
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs p-4 sm:p-8 flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={previewProgram.title || "معاينة صورة البرنامج"}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full max-h-[90vh] flex flex-col items-center justify-center"
+            >
+              <button
+                type="button"
+                onClick={() => setPreviewProgram(null)}
+                className="self-end mb-3 inline-flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+                <span>إغلاق</span>
+              </button>
+
+              <div className="w-full max-h-[80vh] flex items-center justify-center overflow-hidden rounded-2xl bg-black/40 shadow-2xl">
+                <img
+                  src={previewImageSrc}
+                  alt={previewProgram.title || "برنامج تدريبي"}
+                  className="max-w-full max-h-[80vh] w-auto h-auto object-contain"
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </section>
   );
 }

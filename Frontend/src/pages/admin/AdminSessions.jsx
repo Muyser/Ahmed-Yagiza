@@ -1,7 +1,18 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
-import { Plus, Pencil, Trash2, Video, KeyRound, Copy, Check, DoorOpen } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Trash2,
+  Video,
+  KeyRound,
+  Copy,
+  Check,
+  DoorOpen,
+  UserCheck,
+  ShieldCheck,
+} from 'lucide-react';
 import { fmtDate, SESSION_STATUS } from '@/lib/format';
 import { Button } from '@/components/ui/button';
 import PageHeader from '@/components/shared/PageHeader';
@@ -30,15 +41,23 @@ const fetchLiveSessions = async () => {
   return res.json();
 };
 
-const fetchApprovedTrainers = async () => {
+const fetchRegisteredTrainers = async () => {
   const res = await fetch(`${getBaseUrl()}/auth?role=trainer`, {
     headers: getAuthHeaders(),
   });
   if (!res.ok) return [];
   const users = await res.json();
-  return users.filter(
-    (u) => u.status === 'active' || u.status === 'approved' || u.role === 'trainer'
-  );
+  const list = Array.isArray(users) ? users : users?.users || users?.data || [];
+  return list.filter((u) => (u._id || u.id) && u.role === 'trainer');
+};
+
+const fetchSessionAttendance = async (sessionId) => {
+  const res = await fetch(`${getBaseUrl()}/live-sessions/${sessionId}/attendance`, {
+    headers: getAuthHeaders(),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message || 'فشل في جلب سجل حضور الطلاب');
+  return data;
 };
 
 const deleteLiveSession = async (id) => {
@@ -54,7 +73,10 @@ const openRoomForAdminRequest = async (id, roomCode) => {
   const res = await fetch(`${getBaseUrl()}/live-sessions/${id}/admin-open`, {
     method: 'POST',
     headers: getAuthHeaders(true),
-    body: JSON.stringify(roomCode ? { room_code: roomCode } : {}),
+    body: JSON.stringify({
+      host_mode: 'self',
+      ...(roomCode ? { room_code: roomCode } : {}),
+    }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.message || 'فشل في فتح الغرفة للمدير');
@@ -71,14 +93,16 @@ export default function AdminSessions() {
   });
 
   const { data: trainers = [] } = useQuery({
-    queryKey: ['adminTrainers'],
-    queryFn: fetchApprovedTrainers,
+    queryKey: ['adminRegisteredTrainers'],
+    queryFn: fetchRegisteredTrainers,
   });
 
-  const [dialog, setDialog] = useState({ open: false, session: null });
+  const [dialog, setDialog] = useState({ open: false, session: null, defaultHostMode: 'trainer' });
   const [openingId, setOpeningId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
   const [customKeys, setCustomKeys] = useState({});
+  const [attendanceMap, setAttendanceMap] = useState({});
+  const [loadingAttendanceId, setLoadingAttendanceId] = useState(null);
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['liveSessions'] });
 
@@ -105,6 +129,7 @@ export default function AdminSessions() {
           state: {
             session: result.session,
             isAdminHost: true,
+            hasFullAccess: true,
             studentRoomKey: result.room_key,
           },
         });
@@ -113,6 +138,21 @@ export default function AdminSessions() {
       alert(err.message);
     } finally {
       setOpeningId(null);
+    }
+  };
+
+  const handleLoadAttendance = async (sessionId) => {
+    setLoadingAttendanceId(sessionId);
+    try {
+      const summary = await fetchSessionAttendance(sessionId);
+      setAttendanceMap((prev) => ({
+        ...prev,
+        [sessionId]: summary,
+      }));
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setLoadingAttendanceId(null);
     }
   };
 
@@ -130,21 +170,35 @@ export default function AdminSessions() {
   const sorted = [...sessions].sort((a, b) =>
     `${b.date}${b.start_time}`.localeCompare(`${a.date}${a.start_time}`)
   );
-  const approvedTrainers = trainers.filter((t) => t._id || t.id);
 
   return (
     <div className="space-y-8">
       <PageHeader
         title="الجلسات المباشرة"
-        subtitle="جدولة وإدارة جلسات القاعة المباشرة للمدربين، وفتح الغرفة وتزويد الطلاب بمفتاح الدخول."
+        subtitle="إنشاء غرف مباشرة للمدربين المسجلين أو للمدير، ومتابعة دخول وخروج الطلاب ومفتاح الدخول."
         actions={
-          <Button
-            className="rounded-xl font-semibold"
-            onClick={() => setDialog({ open: true, session: null })}
-            disabled={approvedTrainers.length === 0}
-          >
-            <Plus className="h-4 w-4" /> جدولة جلسة
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              type="button"
+              variant="outline"
+              className="rounded-xl font-semibold gap-1.5"
+              onClick={() =>
+                setDialog({ open: true, session: null, defaultHostMode: 'self' })
+              }
+            >
+              <ShieldCheck className="h-4 w-4 text-brand" /> إنشاء غرفة للمدير
+            </Button>
+            <Button
+              type="button"
+              className="rounded-xl font-semibold gap-1.5"
+              onClick={() =>
+                setDialog({ open: true, session: null, defaultHostMode: 'trainer' })
+              }
+              disabled={trainers.length === 0}
+            >
+              <Plus className="h-4 w-4" /> جدولة لمدرب مسجل
+            </Button>
+          </div>
         }
       />
 
@@ -156,125 +210,202 @@ export default function AdminSessions() {
             ))}
           </div>
         ) : sorted.length === 0 ? (
-          <EmptyState message="لا توجد جلسات بعد. تُنشأ الجلسات تلقائياً عند تأكيد حجوزات المدربين، أو أضفها يدوياً." />
+          <EmptyState message="لا توجد جلسات بعد. يمكنك إنشاء غرفة لمدرب مسجل أو غرفة خاصة بالمدير." />
         ) : (
           <div className="divide-y divide-border/60">
             {sorted.map((s) => {
               const sessionId = s._id || s.id;
               const currentKey = customKeys[sessionId] ?? s.room_code ?? '';
               const isOpening = openingId === sessionId;
+              const attendanceSummary = attendanceMap[sessionId];
 
               return (
                 <div
                   key={sessionId}
-                  className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  className="py-4 flex flex-col gap-3"
                 >
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="font-semibold text-sm">{s.title}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {s.trainer_name} · {fmtDate(s.date)} · <bdi>{s.start_time}</bdi> ·{' '}
-                      {s.duration_minutes || 60} دقيقة
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="font-semibold text-sm">{s.title}</div>
+                      <div className="text-xs text-muted-foreground">
+                        {s.trainer_name || 'المدير'} · {fmtDate(s.date)} · <bdi>{s.start_time}</bdi> ·{' '}
+                        {s.duration_minutes || 120} دقيقة
+                      </div>
+
+                      {/* مفتاح دخول الطلاب الذي يحدده أو يرسله المدير */}
+                      <div className="flex items-center gap-2 flex-wrap pt-1">
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                          <KeyRound className="h-3.5 w-3.5 text-primary" />
+                          مفتاح الطلاب:
+                        </span>
+                        <input
+                          type="text"
+                          value={currentKey}
+                          onChange={(e) =>
+                            setCustomKeys((prev) => ({ ...prev, [sessionId]: e.target.value }))
+                          }
+                          placeholder="مفتاح الدخول"
+                          dir="ltr"
+                          className="h-7 w-28 px-2 rounded-md border border-border bg-background text-xs font-mono font-semibold"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 px-2 text-xs rounded-md"
+                          onClick={() => handleAdminOpenRoom(s, false)}
+                          disabled={isOpening}
+                        >
+                          حفظ المفتاح
+                        </Button>
+                        {s.room_code && (
+                          <button
+                            type="button"
+                            onClick={() => copyKey(sessionId, s.room_code)}
+                            className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-secondary/70 hover:bg-secondary text-xs font-semibold cursor-pointer"
+                            title="نسخ مفتاح الدخول لإرساله للطلاب"
+                          >
+                            {copiedId === sessionId ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                                <span>تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                <span dir="ltr">{s.room_code}</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+
+                      {s.meeting_url && (
+                        <a
+                          href={s.meeting_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-xs text-brand hover:text-primary mt-1 inline-block"
+                          dir="ltr"
+                        >
+                          {s.meeting_url}
+                        </a>
+                      )}
                     </div>
 
-                    {/* مفتاح دخول الطلاب الذي يحدده أو يرسله المدير */}
-                    <div className="flex items-center gap-2 flex-wrap pt-1">
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                        <KeyRound className="h-3.5 w-3.5 text-primary" />
-                        مفتاح الطلاب:
-                      </span>
-                      <input
-                        type="text"
-                        value={currentKey}
-                        onChange={(e) =>
-                          setCustomKeys((prev) => ({ ...prev, [sessionId]: e.target.value }))
-                        }
-                        placeholder="مفتاح الدخول"
-                        dir="ltr"
-                        className="h-7 w-28 px-2 rounded-md border border-border bg-background text-xs font-mono font-semibold"
-                      />
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <StatusBadge status={s.status} labels={SESSION_STATUS} />
+
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
-                        className="h-7 px-2 text-xs rounded-md"
-                        onClick={() => handleAdminOpenRoom(s, false)}
+                        className="rounded-lg h-8 gap-1.5"
+                        onClick={() => handleLoadAttendance(sessionId)}
+                        disabled={loadingAttendanceId === sessionId}
+                      >
+                        <UserCheck className="h-3.5 w-3.5" />
+                        <span>
+                          {loadingAttendanceId === sessionId ? 'جاري التحميل...' : 'حضور الطلاب'}
+                        </span>
+                      </Button>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="rounded-lg h-8 gap-1.5 font-semibold"
+                        onClick={() => handleAdminOpenRoom(s, true)}
                         disabled={isOpening}
                       >
-                        حفظ المفتاح
+                        <DoorOpen className="h-3.5 w-3.5" />
+                        <span>{isOpening ? 'جاري الفتح...' : 'فتح الغرفة للمدير'}</span>
                       </Button>
-                      {s.room_code && (
-                        <button
-                          type="button"
-                          onClick={() => copyKey(sessionId, s.room_code)}
-                          className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-secondary/70 hover:bg-secondary text-xs font-semibold cursor-pointer"
-                          title="نسخ مفتاح الدخول لإرساله للطلاب"
-                        >
-                          {copiedId === sessionId ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-emerald-600" />
-                              <span>تم النسخ</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span dir="ltr">{s.room_code}</span>
-                            </>
-                          )}
-                        </button>
+
+                      <Link
+                        to={`/classroom/${sessionId}`}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand hover:text-primary px-2"
+                      >
+                        <Video className="h-3.5 w-3.5" /> القاعة
+                      </Link>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="rounded-lg h-8"
+                        onClick={() =>
+                          setDialog({
+                            open: true,
+                            session: s,
+                            defaultHostMode: 'trainer',
+                          })
+                        }
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </Button>
+
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="rounded-lg h-8 text-destructive hover:text-destructive"
+                        onClick={() => remove(s)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+
+                  {attendanceSummary && (
+                    <div className="rounded-xl border border-border/70 bg-muted/30 p-3 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                        <span>
+                          المتواجدون الآن: {attendanceSummary.online_students_count} طالب · إجمالي المسجلين:{' '}
+                          {attendanceSummary.total_students}
+                        </span>
+                      </div>
+                      {attendanceSummary.records?.length > 0 ? (
+                        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {attendanceSummary.records.map((rec, idx) => (
+                            <div
+                              key={rec._id || `${rec.user_id}-${idx}`}
+                              className="rounded-lg bg-background border border-border/60 px-3 py-2 flex flex-col gap-0.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-semibold text-foreground">{rec.user_name}</span>
+                                <span
+                                  className={
+                                    rec.is_online
+                                      ? 'text-emerald-600 font-semibold'
+                                      : 'text-muted-foreground'
+                                  }
+                                >
+                                  {rec.is_online ? 'داخل الغرفة الآن' : 'غادر'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                دخول:{' '}
+                                <bdi>
+                                  {rec.joined_at
+                                    ? new Date(rec.joined_at).toLocaleTimeString('ar')
+                                    : '—'}
+                                </bdi>
+                                {' · '}
+                                خروج:{' '}
+                                <bdi>
+                                  {rec.left_at
+                                    ? new Date(rec.left_at).toLocaleTimeString('ar')
+                                    : 'ما زال متواجداً'}
+                                </bdi>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-muted-foreground">لا يوجد سجل حضور لهذه الجلسة بعد.</div>
                       )}
                     </div>
-
-                    {s.meeting_url && (
-                      <a
-                        href={s.meeting_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-xs text-brand hover:text-primary mt-1 inline-block"
-                        dir="ltr"
-                      >
-                        {s.meeting_url}
-                      </a>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <StatusBadge status={s.status} labels={SESSION_STATUS} />
-
-                    <Button
-                      size="sm"
-                      className="rounded-lg h-8 gap-1.5 font-semibold"
-                      onClick={() => handleAdminOpenRoom(s, true)}
-                      disabled={isOpening}
-                    >
-                      <DoorOpen className="h-3.5 w-3.5" />
-                      <span>{isOpening ? 'جاري الفتح...' : 'فتح الغرفة للمدير'}</span>
-                    </Button>
-
-                    <Link
-                      to={`/classroom/${sessionId}`}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand hover:text-primary px-2"
-                    >
-                      <Video className="h-3.5 w-3.5" /> القاعة
-                    </Link>
-
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      className="rounded-lg h-8"
-                      onClick={() => setDialog({ open: true, session: s })}
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </Button>
-
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      className="rounded-lg h-8 text-destructive hover:text-destructive"
-                      onClick={() => remove(s)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
+                  )}
                 </div>
               );
             })}
@@ -285,7 +416,8 @@ export default function AdminSessions() {
       <SessionDialog
         open={dialog.open}
         session={dialog.session}
-        trainers={approvedTrainers}
+        trainers={trainers}
+        defaultHostMode={dialog.defaultHostMode}
         onOpenChange={(open) => setDialog((d) => ({ ...d, open }))}
       />
     </div>

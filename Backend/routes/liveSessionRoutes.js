@@ -4,6 +4,7 @@ import multer from 'multer';
 import {
   findSessionByRoomCode,
   getAllLiveSessions,
+  getSessionAttendance,
   openRoomForAdmin,
   joinLiveSession,
   leaveLiveSession,
@@ -11,6 +12,7 @@ import {
   updateLiveSession,
   updateScreenShare,
   sendSessionMessage,
+  sendSessionReaction,
   setTaskTimer,
   createSessionPoll,
   submitPollResponse,
@@ -37,9 +39,11 @@ router.post('/', admin, createLiveSession);
 router.post('/:id/admin-open', admin, openRoomForAdmin);
 router.post('/join/:id', joinLiveSession);
 router.post('/:id/leave', leaveLiveSession);
+router.get('/:id/attendance', getSessionAttendance);
 router.put('/:id', updateLiveSession);
 router.put('/:id/screen-share', updateScreenShare);
 router.post('/:id/messages', uploadMaterial.single('file'), sendSessionMessage);
+router.post('/:id/reactions', sendSessionReaction);
 router.put('/:id/timer', setTaskTimer);
 router.post('/:id/polls', createSessionPoll);
 router.post('/:id/polls/:pollId/vote', submitPollResponse);

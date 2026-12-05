@@ -34,10 +34,14 @@ const APPROVED_STATUSES = new Set([
 
 const getAuthToken = () => {
   try {
-    const raw = localStorage.getItem('userInfo');
-    const parsed = raw ? JSON.parse(raw) : {};
+    const rawInfo = localStorage.getItem('userInfo');
+    const parsedInfo = rawInfo ? JSON.parse(rawInfo) : {};
+    const rawUser = localStorage.getItem('user');
+    const parsedUser = rawUser ? JSON.parse(rawUser) : {};
     return (
-      parsed?.token ||
+      parsedInfo?.token ||
+      parsedInfo?.accessToken ||
+      parsedUser?.token ||
       localStorage.getItem('token') ||
       localStorage.getItem('authToken') ||
       ''
@@ -82,7 +86,6 @@ const extractVideoEmbedUrl = (url = '') => {
   if (!url) return '';
   const trimmed = url.trim();
 
-  // YouTube watch or short link
   const ytMatch = trimmed.match(
     /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
   );
@@ -90,7 +93,6 @@ const extractVideoEmbedUrl = (url = '') => {
     return `https://www.youtube.com/embed/${ytMatch[1]}`;
   }
 
-  // Vimeo link
   const vimeoMatch = trimmed.match(/vimeo\.com\/(?:video\/)?(\d+)/);
   if (vimeoMatch?.[1]) {
     return `https://player.vimeo.com/video/${vimeoMatch[1]}`;
@@ -304,13 +306,22 @@ export default function StudentClassroom() {
           title={course.title || 'الفصل الدراسي'}
           subtitle={`نسبة التقدم الحالية: ${enrollment.progress || 0}% • إجمالي الدروس: ${allLectures.length}`}
         />
-        <Link
-          to="/student/courses"
-          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-muted-foreground hover:text-foreground self-start sm:self-center"
-        >
-          <ArrowRight className="h-4 w-4" />
-          <span>دوراتي</span>
-        </Link>
+        <div className="flex items-center gap-3 self-start sm:self-center flex-wrap">
+          <Link
+            to="/student/classroom"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 text-xs sm:text-sm font-bold"
+          >
+            <Video className="h-4 w-4" />
+            <span>القاعة المباشرة</span>
+          </Link>
+          <Link
+            to="/student/courses"
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-muted-foreground hover:text-foreground"
+          >
+            <ArrowRight className="h-4 w-4" />
+            <span>دوراتي</span>
+          </Link>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">

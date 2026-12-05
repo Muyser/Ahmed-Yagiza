@@ -11,11 +11,12 @@ import {
   Video,
   FileText,
   ArrowRight,
-  ShieldCheck,
   Tag,
   ChevronDown,
   Lock,
   Sparkles,
+  X,
+  ZoomIn,
 } from 'lucide-react';
 import Skeleton from '@/components/shared/Skeleton';
 import EmptyState from '@/components/shared/EmptyState';
@@ -23,6 +24,25 @@ import ProgramEnrollmentModal from '@/components/programs/ProgramEnrollmentModal
 import { toast } from '@/components/ui/use-toast';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+
+const toLineItems = (value) => {
+  if (!value) return [];
+  if (Array.isArray(value)) {
+    return value
+      .flatMap((entry) =>
+        typeof entry === 'string' ? entry.split(/\r?\n/) : [entry]
+      )
+      .map((line) => String(line ?? '').trim())
+      .filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+  return [String(value).trim()].filter(Boolean);
+};
 
 const hasAuthToken = () => {
   try {
@@ -47,6 +67,7 @@ export default function ProgramDetailsPage() {
   const [error, setError] = useState(null);
   const [openSections, setOpenSections] = useState({ 0: true });
   const [enrollModalOpen, setEnrollModalOpen] = useState(false);
+  const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
 
   const toggleSection = (idx) => {
     setOpenSections((prev) => ({
@@ -54,6 +75,19 @@ export default function ProgramDetailsPage() {
       [idx]: !prev[idx],
     }));
   };
+
+  useEffect(() => {
+    if (!imagePreviewOpen) return;
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setImagePreviewOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [imagePreviewOpen]);
 
   useEffect(() => {
     let isMounted = true;
@@ -148,6 +182,12 @@ export default function ProgramDetailsPage() {
   const isPaid = Number(program.price) > 0;
   const currencyLabel = program.currency || 'RWF';
   const isRegistrationOpen = program.is_registration_open !== false;
+  const displayImage =
+    program.image_url || 'https://via.placeholder.com/1080x1080?text=Program';
+
+  const descriptionLines = toLineItems(program.description);
+  const outcomeLines = toLineItems(program.outcomes);
+  const requirementLines = toLineItems(program.requirements);
 
   return (
     <div className="min-h-screen py-14 sm:py-24 px-4 sm:px-6">
@@ -168,15 +208,14 @@ export default function ProgramDetailsPage() {
           <div className="lg:col-span-2 max-w-[340px] sm:max-w-none mx-auto w-full space-y-6">
             <div className="space-y-3 text-center sm:text-right">
               <div className="flex flex-wrap justify-center sm:justify-start items-center gap-2">
-                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-accent text-accent-foreground shadow-sm">
-                  <Tag className="h-3.5 w-3.5" /> {program.type}
-                </span>
-                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-primary/10 text-primary shadow-sm">
-                  {program.modality}
-                </span>
-                {program.status && (
-                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 shadow-sm">
-                    <ShieldCheck className="h-3.5 w-3.5" /> {program.status}
+                {program.type && (
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-accent text-accent-foreground shadow-sm">
+                    <Tag className="h-3.5 w-3.5" /> {program.type}
+                  </span>
+                )}
+                {program.modality && (
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-primary/10 text-primary shadow-sm">
+                    {program.modality}
                   </span>
                 )}
                 {isRegistrationOpen ? (
@@ -194,9 +233,16 @@ export default function ProgramDetailsPage() {
                 {program.title}
               </h1>
 
-              <p className="text-sm sm:text-lg text-muted-foreground leading-relaxed">
-                {program.description}
-              </p>
+              {descriptionLines.length > 0 && (
+                <ul className="space-y-2 text-sm sm:text-lg text-muted-foreground leading-relaxed text-right">
+                  {descriptionLines.map((line, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <span className="h-2 w-2 rounded-full bg-brand mt-2.5 shrink-0" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* معلومات سريعة */}
@@ -252,13 +298,13 @@ export default function ProgramDetailsPage() {
 
             {/* المخرجات والمتطلبات */}
             <div className="grid sm:grid-cols-2 gap-6">
-              {program.outcomes && program.outcomes.length > 0 && (
+              {outcomeLines.length > 0 && (
                 <div className="p-5 sm:p-6 rounded-2xl bg-card shadow-md hover:shadow-xl transition-shadow duration-300 space-y-4">
                   <h3 className="font-display font-bold text-base sm:text-lg flex items-center gap-2">
                     <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" /> ماذا ستتعلم؟
                   </h3>
                   <ul className="space-y-2.5 text-xs sm:text-sm text-muted-foreground">
-                    {program.outcomes.map((item, idx) => (
+                    {outcomeLines.map((item, idx) => (
                       <li key={idx} className="flex items-start gap-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 mt-2 shrink-0" />
                         <span>{item}</span>
@@ -268,13 +314,13 @@ export default function ProgramDetailsPage() {
                 </div>
               )}
 
-              {program.requirements && program.requirements.length > 0 && (
+              {requirementLines.length > 0 && (
                 <div className="p-5 sm:p-6 rounded-2xl bg-card shadow-md hover:shadow-xl transition-shadow duration-300 space-y-4">
                   <h3 className="font-display font-bold text-base sm:text-lg flex items-center gap-2">
                     <BookOpen className="h-5 w-5 text-brand shrink-0" /> متطلبات البرنامج
                   </h3>
                   <ul className="space-y-2.5 text-xs sm:text-sm text-muted-foreground">
-                    {program.requirements.map((req, idx) => (
+                    {requirementLines.map((req, idx) => (
                       <li key={idx} className="flex items-start gap-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-brand mt-2 shrink-0" />
                         <span>{req}</span>
@@ -369,13 +415,24 @@ export default function ProgramDetailsPage() {
           {/* بطاقة التسجيل الجانبية */}
           <div className="lg:sticky lg:top-24 max-w-[340px] sm:max-w-none mx-auto w-full space-y-6">
             <div className="rounded-2xl bg-card p-5 sm:p-6 space-y-5 shadow-md hover:shadow-xl transition-shadow duration-300">
-              <div className="h-44 sm:h-48 overflow-hidden rounded-xl relative shadow-sm">
+              <button
+                type="button"
+                onClick={() => setImagePreviewOpen(true)}
+                className="group/img block aspect-square w-full overflow-hidden rounded-xl relative shadow-sm bg-muted/20 cursor-zoom-in text-right"
+                aria-label="عرض الصورة الكاملة للبرنامج"
+              >
                 <img
-                  src={program.image_url || 'https://via.placeholder.com/600x400?text=Program'}
+                  src={displayImage}
                   alt={program.title}
-                  className="h-full w-full object-cover"
+                  width={1080}
+                  height={1080}
+                  className="h-full w-full object-cover object-center transition-transform duration-300 group-hover/img:scale-[1.03]"
                 />
-              </div>
+                <span className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/70 text-white px-3 py-1 text-xs font-medium backdrop-blur-xs">
+                  <ZoomIn className="h-3.5 w-3.5" />
+                  <span>عرض الصورة كاملة</span>
+                </span>
+              </button>
 
               <div className="flex items-center justify-between">
                 <span className="text-xs sm:text-sm text-muted-foreground">تكلفة البرنامج</span>
@@ -420,6 +477,45 @@ export default function ProgramDetailsPage() {
           </div>
         </div>
       </div>
+
+      {/* نافذة عرض الصورة الكاملة بوضوح */}
+      <AnimatePresence>
+        {imagePreviewOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setImagePreviewOpen(false)}
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs p-4 sm:p-8 flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={program.title || 'معاينة صورة البرنامج'}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full max-h-[90vh] flex flex-col items-center justify-center"
+            >
+              <button
+                type="button"
+                onClick={() => setImagePreviewOpen(false)}
+                className="self-end mb-3 inline-flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+                <span>إغلاق</span>
+              </button>
+
+              <div className="w-full max-h-[80vh] flex items-center justify-center overflow-hidden rounded-2xl bg-black/40 shadow-2xl">
+                <img
+                  src={displayImage}
+                  alt={program.title}
+                  className="max-w-full max-h-[80vh] w-auto h-auto object-contain"
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <ProgramEnrollmentModal
         isOpen={enrollModalOpen}

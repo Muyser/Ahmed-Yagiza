@@ -15,9 +15,10 @@ const screenShareSchema = new mongoose.Schema({
   presenter_name: { type: String, trim: true, default: '' },
   share_type: {
     type: String,
-    enum: ['none', 'screen', 'window', 'presentation', 'document'],
+    enum: ['none', 'screen', 'window', 'tab', 'presentation', 'document'],
     default: 'none'
   },
+  stream_id: { type: String, trim: true, default: '' },
   started_at: { type: Date, default: null },
   stopped_at: { type: Date, default: null }
 }, { _id: false });
@@ -90,6 +91,11 @@ const liveSessionSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  host_mode: {
+    type: String,
+    enum: ['trainer', 'self'],
+    default: 'trainer'
+  },
   trainer_id: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'User',
@@ -147,7 +153,7 @@ const liveSessionSchema = new mongoose.Schema({
     type: Boolean,
     default: false
   },
-  // حالة مشاركة الشاشة (عرض سطح المكتب / PowerPoint / PDF / Word وإيقافها)
+  // حالة مشاركة الشاشة (عرض بث واحد واضح وإيقافه)
   screen_share: {
     type: screenShareSchema,
     default: () => ({})

@@ -1,8 +1,19 @@
 import { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
-  Clock, Users, Calendar, MapPin, CheckCircle2,
-  BookOpen, ArrowRight, ShieldCheck, Tag, Lock, Sparkles
+  Clock,
+  Users,
+  Calendar,
+  MapPin,
+  CheckCircle2,
+  BookOpen,
+  ArrowRight,
+  Tag,
+  Lock,
+  Sparkles,
+  X,
+  ZoomIn,
 } from 'lucide-react';
 import { format, isValid } from 'date-fns';
 import { ar } from 'date-fns/locale';
@@ -12,10 +23,32 @@ import ProgramEnrollmentModal from '@/components/programs/ProgramEnrollmentModal
 import { toast } from '@/components/ui/use-toast';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const fallbackWorkshopImage = 'https://via.placeholder.com/1080x1080?text=Workshop';
+
+const toLineItems = (value) => {
+  if (!value) return [];
+  if (Array.isArray(value)) {
+    return value
+      .flatMap((entry) =>
+        typeof entry === 'string' ? entry.split(/\r?\n/) : [entry]
+      )
+      .map((line) => String(line ?? '').trim())
+      .filter(Boolean);
+  }
+  if (typeof value === 'string') {
+    return value
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+  return [String(value).trim()].filter(Boolean);
+};
 
 const safeDate = (dateInput) => {
   if (!dateInput) return null;
-  const d = new Date(dateInput.includes('T') ? dateInput : `${dateInput}T12:00:00`);
+  const d = new Date(
+    String(dateInput).includes('T') ? dateInput : `${dateInput}T12:00:00`
+  );
   return isValid(d) ? d : null;
 };
 
@@ -41,12 +74,14 @@ export default function WorkshopDetailsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
   const [enrollModalOpen, setEnrollModalOpen] = useState(false);
+  const [imagePreviewOpen, setImagePreviewOpen] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
 
     const fetchWorkshopDetails = async () => {
       setIsLoading(true);
+      setError(null);
       try {
         const res = await fetch(`${apiUrl}/programs/public/${id}`);
         if (!res.ok) throw new Error('فشل في جلب تفاصيل الورشة');
@@ -72,6 +107,19 @@ export default function WorkshopDetailsPage() {
       isMounted = false;
     };
   }, [id]);
+
+  useEffect(() => {
+    if (!imagePreviewOpen) return;
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setImagePreviewOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [imagePreviewOpen]);
 
   const handleOpenEnrollModal = () => {
     if (workshop?.is_registration_open === false) {
@@ -132,6 +180,11 @@ export default function WorkshopDetailsPage() {
 
   const workshopDate = safeDate(workshop.date);
   const isRegistrationOpen = workshop.is_registration_open !== false;
+  const displayImage = workshop.image_url || fallbackWorkshopImage;
+
+  const descriptionLines = toLineItems(workshop.description);
+  const outcomeLines = toLineItems(workshop.outcomes);
+  const requirementLines = toLineItems(workshop.requirements);
 
   return (
     <div className="min-h-screen py-14 sm:py-24 px-4 sm:px-6">
@@ -158,11 +211,6 @@ export default function WorkshopDetailsPage() {
                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-primary/10 text-primary shadow-sm">
                   {workshop.modality || 'حضوري / عن بعد'}
                 </span>
-                {workshop.status && (
-                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 shadow-sm">
-                    <ShieldCheck className="h-3.5 w-3.5" /> {workshop.status}
-                  </span>
-                )}
                 {isRegistrationOpen ? (
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-600 text-white shadow-sm">
                     <Sparkles className="h-3.5 w-3.5" /> التسجيل مفتوح
@@ -178,9 +226,16 @@ export default function WorkshopDetailsPage() {
                 {workshop.title}
               </h1>
 
-              <p className="text-sm sm:text-lg text-muted-foreground leading-relaxed">
-                {workshop.description}
-              </p>
+              {descriptionLines.length > 0 && (
+                <ul className="space-y-2 text-sm sm:text-lg text-muted-foreground leading-relaxed text-right">
+                  {descriptionLines.map((line, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <span className="h-2 w-2 rounded-full bg-brand mt-2.5 shrink-0" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
             {/* معلومات سريعة */}
@@ -236,13 +291,13 @@ export default function WorkshopDetailsPage() {
 
             {/* المخرجات والمتطلبات */}
             <div className="grid sm:grid-cols-2 gap-6">
-              {workshop.outcomes && workshop.outcomes.length > 0 && (
+              {outcomeLines.length > 0 && (
                 <div className="p-5 sm:p-6 rounded-2xl bg-card shadow-md hover:shadow-xl transition-shadow duration-300 space-y-4">
                   <h3 className="font-display font-bold text-base sm:text-lg flex items-center gap-2">
                     <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" /> ماذا ستتعلم في هذه الورشة؟
                   </h3>
                   <ul className="space-y-2.5 text-xs sm:text-sm text-muted-foreground">
-                    {workshop.outcomes.map((item, idx) => (
+                    {outcomeLines.map((item, idx) => (
                       <li key={idx} className="flex items-start gap-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-600 mt-2 shrink-0" />
                         <span>{item}</span>
@@ -252,13 +307,13 @@ export default function WorkshopDetailsPage() {
                 </div>
               )}
 
-              {workshop.requirements && workshop.requirements.length > 0 && (
+              {requirementLines.length > 0 && (
                 <div className="p-5 sm:p-6 rounded-2xl bg-card shadow-md hover:shadow-xl transition-shadow duration-300 space-y-4">
                   <h3 className="font-display font-bold text-base sm:text-lg flex items-center gap-2">
                     <BookOpen className="h-5 w-5 text-brand shrink-0" /> المتطلبات والأدوات
                   </h3>
                   <ul className="space-y-2.5 text-xs sm:text-sm text-muted-foreground">
-                    {workshop.requirements.map((req, idx) => (
+                    {requirementLines.map((req, idx) => (
                       <li key={idx} className="flex items-start gap-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-brand mt-2 shrink-0" />
                         <span>{req}</span>
@@ -273,18 +328,31 @@ export default function WorkshopDetailsPage() {
           {/* بطاقة التسجيل الجانبية (يسار) */}
           <div className="lg:sticky lg:top-24 max-w-[340px] sm:max-w-none mx-auto w-full space-y-6">
             <div className="rounded-2xl bg-card p-5 sm:p-6 space-y-5 shadow-md hover:shadow-xl transition-shadow duration-300">
-              <div className="h-44 sm:h-48 overflow-hidden rounded-xl relative shadow-sm">
+              <button
+                type="button"
+                onClick={() => setImagePreviewOpen(true)}
+                aria-label={`عرض صورة ${workshop.title || 'الورشة'} كاملة`}
+                className="group/img block aspect-square w-full overflow-hidden rounded-xl relative shadow-sm bg-muted/20 cursor-zoom-in text-right"
+              >
                 <img
-                  src={workshop.image_url || 'https://via.placeholder.com/600x400?text=Workshop'}
-                  alt={workshop.title}
-                  className="h-full w-full object-cover"
+                  src={displayImage}
+                  alt={workshop.title || 'ورشة عملية'}
+                  width={1080}
+                  height={1080}
+                  className="h-full w-full object-cover object-center transition-transform duration-300 group-hover/img:scale-[1.03]"
                 />
-              </div>
+                <span className="absolute bottom-3 left-3 inline-flex items-center gap-1.5 rounded-full bg-black/70 text-white px-3 py-1 text-xs font-medium backdrop-blur-xs">
+                  <ZoomIn className="h-3.5 w-3.5" />
+                  <span>عرض الصورة كاملة</span>
+                </span>
+              </button>
 
               <div className="flex items-center justify-between">
                 <span className="text-xs sm:text-sm text-muted-foreground">تكلفة الورشة</span>
                 <span className="font-display text-xl sm:text-2xl font-bold text-foreground">
-                  {workshop.price === 0 ? 'مجاني' : `${workshop.price} ${workshop.currency || 'RWF'}`}
+                  {Number(workshop.price) === 0
+                    ? 'مجاني'
+                    : `${workshop.price} ${workshop.currency || 'RWF'}`}
                 </span>
               </div>
 
@@ -324,6 +392,45 @@ export default function WorkshopDetailsPage() {
           </div>
         </div>
       </div>
+
+      {/* نافذة عرض الصورة الكاملة بوضوح */}
+      <AnimatePresence>
+        {imagePreviewOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            onClick={() => setImagePreviewOpen(false)}
+            className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs p-4 sm:p-8 flex items-center justify-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={workshop.title || 'معاينة صورة الورشة'}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-3xl w-full max-h-[90vh] flex flex-col items-center justify-center"
+            >
+              <button
+                type="button"
+                onClick={() => setImagePreviewOpen(false)}
+                className="self-end mb-3 inline-flex items-center gap-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+                <span>إغلاق</span>
+              </button>
+
+              <div className="w-full max-h-[80vh] flex items-center justify-center overflow-hidden rounded-2xl bg-black/40 shadow-2xl">
+                <img
+                  src={displayImage}
+                  alt={workshop.title || 'ورشة عملية'}
+                  className="max-w-full max-h-[80vh] w-auto h-auto object-contain"
+                />
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <ProgramEnrollmentModal
         isOpen={enrollModalOpen}
