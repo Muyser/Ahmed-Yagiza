@@ -11,6 +11,8 @@ import {
   createLiveSession,
   updateLiveSession,
   updateScreenShare,
+  updatePresentedDocument,
+  getSessionDocumentContent,
   sendSessionMessage,
   sendSessionReaction,
   setTaskTimer,
@@ -28,7 +30,7 @@ const router = express.Router();
 
 const uploadMaterial = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 25 * 1024 * 1024 }
+  limits: { fileSize: 100 * 1024 * 1024 }
 });
 
 router.use(protect);
@@ -42,6 +44,8 @@ router.post('/:id/leave', leaveLiveSession);
 router.get('/:id/attendance', getSessionAttendance);
 router.put('/:id', updateLiveSession);
 router.put('/:id/screen-share', updateScreenShare);
+router.put('/:id/document', updatePresentedDocument);
+router.get('/:id/document-content', getSessionDocumentContent);
 router.post('/:id/messages', uploadMaterial.single('file'), sendSessionMessage);
 router.post('/:id/reactions', sendSessionReaction);
 router.put('/:id/timer', setTaskTimer);

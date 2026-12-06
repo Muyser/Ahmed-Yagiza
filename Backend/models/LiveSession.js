@@ -23,6 +23,24 @@ const screenShareSchema = new mongoose.Schema({
   stopped_at: { type: Date, default: null }
 }, { _id: false });
 
+const activeDocumentSchema = new mongoose.Schema({
+  is_presenting: { type: Boolean, default: false },
+  presenter_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  presenter_name: { type: String, trim: true, default: '' },
+  file_url: { type: String, trim: true, default: '' },
+  file_name: { type: String, trim: true, default: '' },
+  file_type: {
+    type: String,
+    enum: ['none', 'pdf', 'word', 'excel', 'powerpoint', 'image', 'video', 'other'],
+    default: 'none'
+  },
+  page: { type: Number, default: 1, min: 1 },
+  total_pages: { type: Number, default: 1, min: 1 },
+  zoom: { type: Number, default: 100, min: 50, max: 250 },
+  follow_host: { type: Boolean, default: true },
+  updated_at: { type: Date, default: null }
+}, { _id: false });
+
 const chatMessageSchema = new mongoose.Schema({
   sender_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   sender_name: { type: String, trim: true, required: true },
@@ -32,7 +50,7 @@ const chatMessageSchema = new mongoose.Schema({
   file_name: { type: String, trim: true, default: '' },
   file_type: {
     type: String,
-    enum: ['none', 'pdf', 'word', 'powerpoint', 'image', 'other'],
+    enum: ['none', 'pdf', 'word', 'excel', 'powerpoint', 'image', 'video', 'other'],
     default: 'none'
   },
   file_size_bytes: { type: Number, default: 0 },
@@ -158,7 +176,12 @@ const liveSessionSchema = new mongoose.Schema({
     type: screenShareSchema,
     default: () => ({})
   },
-  // الدردشة المباشرة ومشاركة الملفات (PDF, Word, PowerPoint)
+  // عرض ملف / مستند / صورة / فيديو / عرض تقديمي في منصة الجلسة للطلاب
+  active_document: {
+    type: activeDocumentSchema,
+    default: () => ({})
+  },
+  // الدردشة المباشرة ومشاركة الملفات (PDF, Word, Excel, PowerPoint, Image, Video)
   messages: [chatMessageSchema],
   // مؤقت المهام المتزامن (دقيقتان أو 5 دقائق أو مدة مخصصة)
   active_task_timer: {

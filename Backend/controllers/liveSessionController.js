@@ -30,6 +30,21 @@ const hasFullRoomAccess = (session, user) => {
   return isAdminUser(user) || isAssignedTrainer(session, user);
 };
 
+// إصلاح ترميز أسماء الملفات العربية القادمة من Multer (Latin-1 -> UTF-8)
+const decodeUtf8Filename = (name = '') => {
+  if (!name || typeof name !== 'string') return '';
+  if (!/[ÃÂÙÚØ]/.test(name)) return name;
+  try {
+    const decoded = Buffer.from(name, 'latin1').toString('utf8');
+    if (decoded && !decoded.includes('\ufffd')) {
+      return decoded;
+    }
+  } catch {
+    // Keep original name on decode error
+  }
+  return name;
+};
+
 const emitToSession = (req, sessionId, eventName, payload) => {
   const io = req.app?.get?.('io');
   if (io) {
@@ -89,10 +104,14 @@ const uploadBufferToCloudinary = (file) => {
       return resolve(null);
     }
 
+    const cleanName = decodeUtf8Filename(file.originalname || 'file');
     const uploadStream = cloudinary.uploader.upload_stream(
       {
         folder: 'live-sessions/materials',
-        resource_type: 'auto'
+        resource_type: 'auto',
+        use_filename: true,
+        unique_filename: true,
+        filename_override: cleanName
       },
       (error, result) => {
         if (error) return reject(error);
@@ -105,7 +124,7 @@ const uploadBufferToCloudinary = (file) => {
 };
 
 const detectFileType = (fileName = '', mimeType = '') => {
-  const lowerName = fileName.toLowerCase();
+  const lowerName = decodeUtf8Filename(fileName).toLowerCase();
   const lowerMime = mimeType.toLowerCase();
 
   if (lowerName.endsWith('.pdf') || lowerMime.includes('pdf')) return 'pdf';
@@ -118,6 +137,15 @@ const detectFileType = (fileName = '', mimeType = '') => {
     return 'word';
   }
   if (
+    lowerName.endsWith('.xls') ||
+    lowerName.endsWith('.xlsx') ||
+    lowerName.endsWith('.csv') ||
+    lowerMime.includes('sheet') ||
+    lowerMime.includes('excel')
+  ) {
+    return 'excel';
+  }
+  if (
     lowerName.endsWith('.ppt') ||
     lowerName.endsWith('.pptx') ||
     lowerMime.includes('presentation') ||
@@ -125,7 +153,18 @@ const detectFileType = (fileName = '', mimeType = '') => {
   ) {
     return 'powerpoint';
   }
-  if (lowerMime.startsWith('image/')) return 'image';
+  if (
+    /\.(mp4|webm|ogg|mov|m4v)$/i.test(lowerName) ||
+    lowerMime.startsWith('video/')
+  ) {
+    return 'video';
+  }
+  if (
+    /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lowerName) ||
+    lowerMime.startsWith('image/')
+  ) {
+    return 'image';
+  }
   return fileName ? 'other' : 'none';
 };
 
@@ -382,17 +421,31 @@ export const leaveLiveSession = async (req, res) => {
       finalizeAttendanceEntry(entry, leftAt);
     }
 
-    if (
+    const wasPresenterSharing = Boolean(
       session.screen_share?.is_sharing &&
       session.screen_share.presenter_id?.toString() === userId.toString()
-    ) {
-      session.screen_share.is_sharing = false;
-      session.screen_share.share_type = 'none';
-      session.screen_share.stopped_at = leftAt;
+    );
+
+    if (wasPresenterSharing) {
+      session.screen_share = {
+        ...(session.screen_share?.toObject?.() || {}),
+        is_sharing: false,
+        share_type: 'none',
+        stream_id: '',
+        stopped_at: leftAt
+      };
     }
 
     await session.save();
     const attendanceSummary = buildAttendanceSummary(session.attendance);
+
+    if (wasPresenterSharing) {
+      emitToSession(req, session._id, 'session:screen-share', {
+        sessionId: session._id,
+        single_stream_only: true,
+        screen_share: session.screen_share
+      });
+    }
 
     emitToSession(req, session._id, 'session:participant-left', {
       sessionId: session._id,
@@ -627,7 +680,125 @@ export const updateScreenShare = async (req, res) => {
   }
 };
 
-// إرسال رسالة نصية أو ملف (PDF / Word / PowerPoint / صورة) في الدردشة المباشرة
+// فتح أو تحديث أو إغلاق عرض ملف / مستند / صورة / عرض تقديمي في منصة الجلسة للطلاب
+export const updatePresentedDocument = async (req, res) => {
+  try {
+    const session = await LiveSession.findById(req.params.id);
+    if (!session) {
+      return res.status(404).json({ message: 'الجلسة غير موجودة' });
+    }
+
+    if (!hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({
+        message: 'عرض المستندات والملفات متاح للمدير أو المدرب المكلف بالجلسة فقط'
+      });
+    }
+
+    const {
+      is_presenting,
+      file_url,
+      file_name,
+      file_type,
+      page,
+      total_pages,
+      zoom,
+      follow_host
+    } = req.body || {};
+
+    const now = new Date();
+    const active = Boolean(is_presenting);
+
+    if (active && !file_url && !file_name) {
+      return res.status(400).json({ message: 'يرجى تحديد الملف أو المستند المراد عرضه' });
+    }
+
+    const resolvedName = decodeUtf8Filename(
+      String(file_name || session.active_document?.file_name || '').trim()
+    );
+    const resolvedUrl = String(file_url || session.active_document?.file_url || '').trim();
+    const resolvedType =
+      file_type && file_type !== 'none'
+        ? String(file_type)
+        : detectFileType(resolvedName, '');
+
+    session.active_document = active
+      ? {
+          is_presenting: true,
+          presenter_id: req.user._id,
+          presenter_name: req.user.full_name || req.user.name || 'المدرب',
+          file_url: resolvedUrl,
+          file_name: resolvedName,
+          file_type: resolvedType,
+          page: Math.max(1, Number(page) || 1),
+          total_pages: Math.max(1, Number(total_pages) || 1),
+          zoom: Math.min(250, Math.max(50, Number(zoom) || 100)),
+          follow_host: follow_host !== undefined ? Boolean(follow_host) : true,
+          updated_at: now
+        }
+      : {
+          ...(session.active_document?.toObject?.() || {}),
+          is_presenting: false,
+          page: 1,
+          updated_at: now
+        };
+
+    await session.save();
+
+    emitToSession(req, session._id, 'session:document-state', {
+      sessionId: session._id,
+      active_document: session.active_document
+    });
+
+    res.status(200).json({
+      message: active ? 'تم تحديث عرض الملف في القاعة' : 'تم إغلاق عرض الملف',
+      active_document: session.active_document,
+      data: session
+    });
+  } catch (error) {
+    res.status(500).json({ message: error.message || 'Server error while updating presented document' });
+  }
+};
+
+// جلب بايتات المستند/الملف للعارض داخل الجلسة لتفادي مشاكل CORS أو حجب المعاينة
+export const getSessionDocumentContent = async (req, res) => {
+  try {
+    const session = await LiveSession.findById(req.params.id);
+    if (!session) {
+      return res.status(404).json({ message: 'الجلسة غير موجودة' });
+    }
+
+    const targetUrl = String(
+      req.query?.url || session.active_document?.file_url || ''
+    ).trim();
+
+    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+      return res.status(400).json({ message: 'رابط الملف غير صالح' });
+    }
+
+    const upstreamRes = await fetch(targetUrl);
+    if (!upstreamRes.ok) {
+      return res.status(upstreamRes.status).json({
+        message: 'تعذر جلب محتوى الملف من مصدر التخزين'
+      });
+    }
+
+    const contentType =
+      upstreamRes.headers.get('content-type') || 'application/octet-stream';
+    const arrayBuffer = await upstreamRes.arrayBuffer();
+    const buffer = Buffer.from(arrayBuffer);
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    return res.status(200).send(buffer);
+  } catch (error) {
+    return res.status(500).json({
+      message: error.message || 'Server error while streaming document content'
+    });
+  }
+};
+
+// إرسال رسالة نصية أو ملف (PDF / Word / Excel / PowerPoint / صورة / فيديو) في الدردشة المباشرة
 export const sendSessionMessage = async (req, res) => {
   try {
     const session = await LiveSession.findById(req.params.id);
@@ -649,7 +820,7 @@ export const sendSessionMessage = async (req, res) => {
       fileUrl = cloudResult?.secure_url || cloudResult?.url || '';
     }
 
-    const fileName = uploadedFile?.originalname || req.body?.file_name || '';
+    const fileName = decodeUtf8Filename(uploadedFile?.originalname || req.body?.file_name || '');
     const fileMime = uploadedFile?.mimetype || req.body?.file_mime || '';
     const fileSize = Number(uploadedFile?.size || req.body?.file_size_bytes || 0);
 
@@ -1052,6 +1223,12 @@ export const endLiveSession = async (req, res) => {
       share_type: 'none',
       stream_id: '',
       stopped_at: endedAt
+    };
+    session.active_document = {
+      ...(session.active_document?.toObject?.() || {}),
+      is_presenting: false,
+      page: 1,
+      updated_at: endedAt
     };
     session.active_task_timer.is_running = false;
     session.ended_at = endedAt;

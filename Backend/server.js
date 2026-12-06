@@ -42,29 +42,33 @@ const io = new Server(server, {
 app.set('io', io);
 
 io.on('connection', (socket) => {
-  socket.on('session:join-room', ({ sessionId, user_id, user_name, role } = {}) => {
+  socket.on('session:join-room', ({ sessionId, user_key, user_id, user_name, role } = {}) => {
     if (!sessionId) return;
     const roomName = `session:${sessionId}`;
+    const resolvedUserKey = String(user_key || user_id || user_name || socket.id);
+
     socket.join(roomName);
     socket.data.sessionId = String(sessionId);
+    socket.data.userKey = resolvedUserKey;
     socket.data.userId = user_id ? String(user_id) : '';
     socket.data.userName = user_name || 'مشارك';
     socket.data.role = role || 'student';
 
-    if (String(role || '').toLowerCase() === 'student') {
-      io.to(roomName).emit('session:request-screen-stream', {
-        sessionId: String(sessionId),
-        viewerSocketId: socket.id,
-        viewer_id: user_id ? String(user_id) : '',
-        viewer_name: user_name || 'طالب',
-      });
-    }
+    socket.to(roomName).emit('session:participant-joined', {
+      sessionId: String(sessionId),
+      socketId: socket.id,
+      user_key: resolvedUserKey,
+      user_id: user_id ? String(user_id) : '',
+      user_name: user_name || 'مشارك',
+      role: role || 'student',
+      is_online: true,
+    });
   });
 
   socket.on('session:message', (payload = {}) => {
     const targetSessionId = payload.sessionId || socket.data.sessionId;
     if (!targetSessionId || !payload.message) return;
-    io.to(`session:${targetSessionId}`).emit('session:message', {
+    socket.to(`session:${targetSessionId}`).emit('session:message', {
       sessionId: targetSessionId,
       message: payload.message,
     });
@@ -73,16 +77,27 @@ io.on('connection', (socket) => {
   socket.on('session:screen-share', (payload = {}) => {
     const targetSessionId = payload.sessionId || socket.data.sessionId;
     if (!targetSessionId) return;
-    io.to(`session:${targetSessionId}`).emit('session:screen-share', {
+    socket.to(`session:${targetSessionId}`).emit('session:screen-share', {
       sessionId: targetSessionId,
+      presenterSocketId: socket.id,
       screen_share: payload.screen_share || { is_sharing: false },
+    });
+  });
+
+  socket.on('session:document-state', (payload = {}) => {
+    const targetSessionId = payload.sessionId || socket.data.sessionId;
+    if (!targetSessionId) return;
+    socket.to(`session:${targetSessionId}`).emit('session:document-state', {
+      sessionId: targetSessionId,
+      presenterSocketId: socket.id,
+      active_document: payload.active_document || { is_presenting: false, page: 1 },
     });
   });
 
   socket.on('session:timer', (payload = {}) => {
     const targetSessionId = payload.sessionId || socket.data.sessionId;
     if (!targetSessionId) return;
-    io.to(`session:${targetSessionId}`).emit('session:timer', {
+    socket.to(`session:${targetSessionId}`).emit('session:timer', {
       sessionId: targetSessionId,
       active_task_timer: payload.active_task_timer || { is_running: false },
     });
@@ -91,17 +106,34 @@ io.on('connection', (socket) => {
   socket.on('session:settings-updated', (payload = {}) => {
     const targetSessionId = payload.sessionId || socket.data.sessionId;
     if (!targetSessionId) return;
-    io.to(`session:${targetSessionId}`).emit('session:settings-updated', {
+    socket.to(`session:${targetSessionId}`).emit('session:settings-updated', {
       sessionId: targetSessionId,
       is_chat_enabled: payload.is_chat_enabled,
+    });
+  });
+
+  socket.on('session:raise-hand', (payload = {}) => {
+    const targetSessionId = payload.sessionId || socket.data.sessionId;
+    if (!targetSessionId) return;
+    const resolvedKey = String(payload.user_key || payload.user_id || socket.data.userKey || socket.id);
+    socket.to(`session:${targetSessionId}`).emit('session:raise-hand', {
+      sessionId: targetSessionId,
+      socketId: socket.id,
+      user_key: resolvedKey,
+      user_id: payload.user_id || socket.data.userId,
+      user_name: payload.user_name || socket.data.userName || 'مشارك',
+      raised: Boolean(payload.raised),
     });
   });
 
   socket.on('session:participant-media', (payload = {}) => {
     const targetSessionId = payload.sessionId || socket.data.sessionId;
     if (!targetSessionId) return;
-    io.to(`session:${targetSessionId}`).emit('session:participant-media', {
+    const resolvedKey = String(payload.user_key || payload.user_id || socket.data.userKey || socket.id);
+    socket.to(`session:${targetSessionId}`).emit('session:participant-media', {
       sessionId: targetSessionId,
+      socketId: socket.id,
+      user_key: resolvedKey,
       user_id: payload.user_id || socket.data.userId,
       user_name: payload.user_name || socket.data.userName || 'مشارك',
       role: payload.role || socket.data.role || 'student',
@@ -110,49 +142,124 @@ io.on('connection', (socket) => {
     });
   });
 
+  // Camera WebRTC signaling
+  socket.on('session:cam-ready', (payload = {}) => {
+    const targetSessionId = payload.sessionId || socket.data.sessionId;
+    if (!targetSessionId) return;
+    socket.to(`session:${targetSessionId}`).emit('session:cam-ready', {
+      ...payload,
+      sessionId: targetSessionId,
+      fromSocketId: socket.id,
+    });
+  });
+
+  socket.on('session:request-cam-stream', (payload = {}) => {
+    const targetSessionId = payload.sessionId || socket.data.sessionId;
+    if (!targetSessionId) return;
+    const requestData = {
+      ...payload,
+      sessionId: targetSessionId,
+      viewerSocketId: socket.id,
+      viewer_key: payload.viewer_key || socket.data.userKey || socket.id,
+    };
+
+    if (payload.targetSocketId) {
+      io.to(payload.targetSocketId).emit('session:request-cam-stream', requestData);
+    } else {
+      socket.to(`session:${targetSessionId}`).emit('session:request-cam-stream', requestData);
+    }
+  });
+
+  socket.on('session:cam-offer', (payload = {}) => {
+    if (!payload.targetSocketId || !payload.sdp) return;
+    io.to(payload.targetSocketId).emit('session:cam-offer', {
+      ...payload,
+      fromSocketId: socket.id,
+      sessionId: payload.sessionId || socket.data.sessionId,
+    });
+  });
+
+  socket.on('session:cam-answer', (payload = {}) => {
+    if (!payload.targetSocketId || !payload.sdp) return;
+    io.to(payload.targetSocketId).emit('session:cam-answer', {
+      ...payload,
+      fromSocketId: socket.id,
+      sessionId: payload.sessionId || socket.data.sessionId,
+    });
+  });
+
+  socket.on('session:cam-ice', (payload = {}) => {
+    if (!payload.targetSocketId || !payload.candidate) return;
+    io.to(payload.targetSocketId).emit('session:cam-ice', {
+      ...payload,
+      fromSocketId: socket.id,
+      sessionId: payload.sessionId || socket.data.sessionId,
+    });
+  });
+
+  // Screen share WebRTC signaling
   socket.on('session:request-screen-stream', (payload = {}) => {
     const targetSessionId = payload.sessionId || socket.data.sessionId;
     if (!targetSessionId) return;
-    io.to(`session:${targetSessionId}`).emit('session:request-screen-stream', {
+    const requestPayload = {
+      ...payload,
       sessionId: targetSessionId,
       viewerSocketId: socket.id,
       viewer_id: payload.viewer_id || socket.data.userId,
       viewer_name: payload.viewer_name || socket.data.userName || 'طالب',
-    });
+    };
+    if (payload.targetSocketId) {
+      io.to(payload.targetSocketId).emit('session:request-screen-stream', requestPayload);
+    } else {
+      socket.to(`session:${targetSessionId}`).emit('session:request-screen-stream', requestPayload);
+    }
   });
 
   socket.on('session:webrtc-offer', (payload = {}) => {
     if (!payload.targetSocketId || !payload.sdp) return;
     io.to(payload.targetSocketId).emit('session:webrtc-offer', {
+      ...payload,
       fromSocketId: socket.id,
       sessionId: payload.sessionId || socket.data.sessionId,
-      sdp: payload.sdp,
     });
   });
 
   socket.on('session:webrtc-answer', (payload = {}) => {
     if (!payload.targetSocketId || !payload.sdp) return;
     io.to(payload.targetSocketId).emit('session:webrtc-answer', {
+      ...payload,
       fromSocketId: socket.id,
       sessionId: payload.sessionId || socket.data.sessionId,
-      sdp: payload.sdp,
     });
   });
 
   socket.on('session:webrtc-ice', (payload = {}) => {
     if (!payload.targetSocketId || !payload.candidate) return;
     io.to(payload.targetSocketId).emit('session:webrtc-ice', {
+      ...payload,
       fromSocketId: socket.id,
       sessionId: payload.sessionId || socket.data.sessionId,
-      candidate: payload.candidate,
     });
   });
 
   socket.on('disconnect', () => {
-    if (socket.data?.sessionId && socket.data?.userId) {
-      io.to(`session:${socket.data.sessionId}`).emit('session:participant-media', {
-        sessionId: socket.data.sessionId,
-        user_id: socket.data.userId,
+    const targetSessionId = socket.data?.sessionId;
+    const resolvedKey = socket.data?.userKey || socket.data?.userId;
+    if (targetSessionId && resolvedKey) {
+      socket.to(`session:${targetSessionId}`).emit('session:participant-left', {
+        sessionId: targetSessionId,
+        socketId: socket.id,
+        user_key: resolvedKey,
+        user_id: socket.data.userId || '',
+        user_name: socket.data.userName || 'مشارك',
+        role: socket.data.role || 'student',
+        is_online: false,
+      });
+      socket.to(`session:${targetSessionId}`).emit('session:participant-media', {
+        sessionId: targetSessionId,
+        socketId: socket.id,
+        user_key: resolvedKey,
+        user_id: socket.data.userId || '',
         user_name: socket.data.userName || 'مشارك',
         role: socket.data.role || 'student',
         is_camera_on: false,
