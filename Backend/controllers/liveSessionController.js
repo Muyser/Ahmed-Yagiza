@@ -1,10 +1,21 @@
-import { v2 as cloudinary } from 'cloudinary';
 import streamifier from 'streamifier';
 import mongoose from 'mongoose';
+import cloudinary from '../config/cloudinary.js';
 import LiveSession from '../models/LiveSession.js';
 import Booking from '../models/Booking.js';
 import Notification from '../models/Notification.js';
 import User from '../models/User.js';
+
+const ensureCloudinaryConfigured = () => {
+  const current = cloudinary.config();
+  if (!current?.api_key && process.env.CLOUDINARY_API_KEY) {
+    cloudinary.config({
+      cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+      api_key: process.env.CLOUDINARY_API_KEY,
+      api_secret: process.env.CLOUDINARY_API_SECRET,
+    });
+  }
+};
 
 const APPROVED_BOOKING_STATUSES = [
   'approved',
@@ -15,6 +26,11 @@ const APPROVED_BOOKING_STATUSES = [
   'معتمد',
   'مقبول'
 ];
+
+const ALLOWED_HOSTS = new Set([
+  'res.cloudinary.com',
+  'api.cloudinary.com',
+]);
 
 const isAdminUser = (user) => Boolean(user && user.role === 'admin');
 
@@ -95,6 +111,8 @@ const buildAttendanceSummary = (attendance = []) => {
 
 const uploadBufferToCloudinary = (file) => {
   return new Promise((resolve, reject) => {
+    ensureCloudinaryConfigured();
+
     const hasCloudinaryConfig =
       process.env.CLOUDINARY_CLOUD_NAME &&
       process.env.CLOUDINARY_API_KEY &&
@@ -105,10 +123,16 @@ const uploadBufferToCloudinary = (file) => {
     }
 
     const cleanName = decodeUtf8Filename(file.originalname || 'file');
+    const isPdf =
+      cleanName.toLowerCase().endsWith('.pdf') ||
+      String(file.mimetype || '').toLowerCase().includes('pdf');
+
     const uploadStream = cloudinary.uploader.upload_stream(
       {
         folder: 'live-sessions/materials',
-        resource_type: 'auto',
+        resource_type: isPdf ? 'raw' : 'auto',
+        type: 'upload',
+        access_mode: 'public',
         use_filename: true,
         unique_filename: true,
         filename_override: cleanName
@@ -202,6 +226,111 @@ const upsertAttendanceEntry = (session, user, joinedAt = new Date()) => {
       stay_duration_minutes: 0
     });
   }
+};
+
+const parseCloudinaryUrl = (rawUrl) => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!ALLOWED_HOSTS.has(parsed.hostname)) return null;
+
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length < 4) return null;
+
+    const cloudName = parts[0];
+    const resourceType = parts[1]; // image | raw | video | auto
+    const deliveryType = parts[2]; // upload | authenticated | private
+
+    let rest = parts.slice(3);
+    const versionIdx = rest.findIndex((seg) => /^v\d+$/.test(seg));
+    if (versionIdx > -1) {
+      rest = rest.slice(versionIdx + 1);
+    }
+
+    const fullPath = rest.join('/');
+    if (!cloudName || !fullPath) return null;
+
+    const extMatch = fullPath.match(/\.([a-z0-9]+)$/i);
+    const format = extMatch ? extMatch[1].toLowerCase() : 'pdf';
+    const lastDot = fullPath.lastIndexOf('.');
+    const publicIdWithoutExt = lastDot === -1 ? fullPath : fullPath.slice(0, lastDot);
+
+    return {
+      cloudName,
+      resourceType,
+      deliveryType,
+      fullPath,
+      publicIdWithoutExt,
+      format
+    };
+  } catch {
+    return null;
+  }
+};
+
+const buildSignedCloudinaryUrl = (meta, overrideResourceType = null) => {
+  if (!meta || !process.env.CLOUDINARY_API_KEY || !process.env.CLOUDINARY_API_SECRET) {
+    return null;
+  }
+  ensureCloudinaryConfigured();
+
+  const rt = overrideResourceType || meta.resourceType || 'auto';
+  const deliveryType =
+    meta.deliveryType === 'authenticated' || meta.deliveryType === 'private'
+      ? meta.deliveryType
+      : 'upload';
+  const publicId = rt === 'raw' ? meta.fullPath : meta.publicIdWithoutExt;
+
+  return cloudinary.url(publicId, {
+    cloud_name: meta.cloudName || process.env.CLOUDINARY_CLOUD_NAME,
+    resource_type: rt,
+    type: deliveryType,
+    format: rt === 'raw' ? undefined : meta.format,
+    sign_url: true,
+    secure: true,
+  });
+};
+
+const buildCloudinaryCandidateUrls = (meta) => {
+  if (!meta) return [];
+  ensureCloudinaryConfigured();
+
+  const candidates = [];
+  const deliveryType =
+    meta.deliveryType === 'authenticated' || meta.deliveryType === 'private'
+      ? meta.deliveryType
+      : 'upload';
+  const resourceTypes = Array.from(
+    new Set([meta.resourceType, 'raw', 'image'].filter(Boolean))
+  );
+
+  for (const rt of resourceTypes) {
+    const publicId = rt === 'raw' ? meta.fullPath : meta.publicIdWithoutExt;
+
+    if (process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
+      try {
+        const apiUrl = cloudinary.utils.api_download_url(publicId, meta.format, {
+          resource_type: rt,
+          type: deliveryType,
+        });
+        if (apiUrl) candidates.push(apiUrl);
+      } catch {
+        // Skip if api_download_url fails for this resource_type
+      }
+
+      try {
+        const signedUrl = buildSignedCloudinaryUrl(meta, rt);
+        if (signedUrl) candidates.push(signedUrl);
+      } catch {
+        // Skip if signed URL generation fails
+      }
+    }
+
+    const baseHost = `https://res.cloudinary.com/${meta.cloudName || process.env.CLOUDINARY_CLOUD_NAME}`;
+    const pathTarget = rt === 'raw' ? meta.fullPath : `${meta.publicIdWithoutExt}.${meta.format}`;
+    candidates.push(`${baseHost}/${rt}/${deliveryType}/${pathTarget}`);
+  }
+
+  return Array.from(new Set(candidates.filter(Boolean)));
 };
 
 // 1. جلب كافة الجلسات (المدير يرى الكل، المدرب يرى جلساته فقط)
@@ -327,10 +456,8 @@ export const joinLiveSession = async (req, res) => {
       }
     }
 
-    // المدير مستثنى من القيود الزمنية ومفاتيح الدخول
     if (!isAdmin) {
       if (!isTrainer) {
-        // الطالب أو غير المدرب لا يملك صلاحيات كاملة ويتحقق من رمز الدخول
         const providedKey = String(room_code || '').trim();
         const expectedKey = String(session.room_code || '').trim();
         if (!providedKey || !expectedKey || providedKey !== expectedKey) {
@@ -621,7 +748,6 @@ export const updateScreenShare = async (req, res) => {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
-    // مشاركة الشاشة متاحة للمدير أو المدرب المكلف بالجلسة فقط لضمان بث واحد واضح ومنضبط
     if (!hasFullRoomAccess(session, req.user)) {
       return res.status(403).json({
         message: 'مشاركة الشاشة متاحة للمدير أو المدرب المكلف بالجلسة فقط'
@@ -632,7 +758,6 @@ export const updateScreenShare = async (req, res) => {
     const presenterIdStr = req.user._id.toString();
 
     if (is_sharing) {
-      // منع تعدد مشاركات الشاشة: إن كان هناك مشارك آخر نشط لا يُسمح بتراكب بثين
       if (
         session.screen_share?.is_sharing &&
         session.screen_share.presenter_id &&
@@ -758,10 +883,12 @@ export const updatePresentedDocument = async (req, res) => {
     res.status(500).json({ message: error.message || 'Server error while updating presented document' });
   }
 };
-
-// جلب بايتات المستند/الملف للعارض داخل الجلسة لتفادي مشاكل CORS أو حجب المعاينة
+// جلب بايتات المستند/الملف للعارض داخل الجلسة لتفادي مشاكل CORS أو صلاحيات 401/403
+// جلب بايتات المستند/الملف للعارض داخل الجلسة لتفادي مشاكل CORS أو صلاحيات 401/403
 export const getSessionDocumentContent = async (req, res) => {
   try {
+    ensureCloudinaryConfigured();
+
     const session = await LiveSession.findById(req.params.id);
     if (!session) {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
@@ -771,29 +898,107 @@ export const getSessionDocumentContent = async (req, res) => {
       req.query?.url || session.active_document?.file_url || ''
     ).trim();
 
-    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(targetUrl);
+    } catch {
       return res.status(400).json({ message: 'رابط الملف غير صالح' });
     }
 
-    const upstreamRes = await fetch(targetUrl);
-    if (!upstreamRes.ok) {
-      return res.status(upstreamRes.status).json({
-        message: 'تعذر جلب محتوى الملف من مصدر التخزين'
+    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+      return res.status(400).json({ message: 'رابط الملف غير صالح' });
+    }
+
+    if (!ALLOWED_HOSTS.has(parsedUrl.hostname)) {
+      return res.status(403).json({ message: 'مصدر الملف غير مسموح به' });
+    }
+
+    const rawName = String(
+      req.query?.name || session.active_document?.file_name || ''
+    ).toLowerCase();
+    const expectPdf =
+      rawName.endsWith('.pdf') ||
+      parsedUrl.pathname.toLowerCase().endsWith('.pdf') ||
+      session.active_document?.file_type === 'pdf';
+
+    const fetchValidBinary = async (candidateUrl) => {
+      if (!candidateUrl) return null;
+      const response = await fetch(candidateUrl);
+      if (!response.ok) {
+        const cldError = response.headers.get('x-cld-error') || '';
+        console.warn(
+          `[getSessionDocumentContent] candidate failed (${response.status}${cldError ? ` - ${cldError}` : ''}): ${candidateUrl}`
+        );
+        return null;
+      }
+
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const arrayBuffer = await response.arrayBuffer();
+
+      if (!isValidDocumentBuffer(arrayBuffer, contentType, expectPdf)) {
+        console.warn(
+          `[getSessionDocumentContent] invalid buffer (ct=${contentType}, expectPdf=${expectPdf}): ${candidateUrl}`
+        );
+        return null;
+      }
+
+      return {
+        buffer: Buffer.from(arrayBuffer),
+        contentType,
+      };
+    };
+
+    let fetched = await fetchValidBinary(targetUrl);
+
+    if (!fetched && parsedUrl.hostname.endsWith('cloudinary.com')) {
+      const meta = parseCloudinaryUrl(targetUrl);
+      const candidates = await buildCloudinaryCandidateUrls(meta, expectPdf);
+
+      if (expectPdf) {
+        candidates.sort((a, b) => {
+          const aRaw = a.includes('/raw/') ? 0 : 1;
+          const bRaw = b.includes('/raw/') ? 0 : 1;
+          return aRaw - bRaw;
+        });
+      }
+
+      for (const candidateUrl of candidates) {
+        if (!candidateUrl || candidateUrl === targetUrl) continue;
+        try {
+          const attempt = await fetchValidBinary(candidateUrl);
+          if (attempt) {
+            fetched = attempt;
+            break;
+          }
+        } catch (err) {
+          console.warn(
+            `[getSessionDocumentContent] fetch error for candidate ${candidateUrl}:`,
+            err?.message || err
+          );
+        }
+      }
+    }
+
+    if (!fetched) {
+      return res.status(502).json({
+        message: 'تعذر جلب محتوى الملف من مصدر التخزين',
       });
     }
 
-    const contentType =
-      upstreamRes.headers.get('content-type') || 'application/octet-stream';
-    const arrayBuffer = await upstreamRes.arrayBuffer();
-    const buffer = Buffer.from(arrayBuffer);
+    let contentType = fetched.contentType || 'application/octet-stream';
+    if (contentType === 'application/octet-stream' && expectPdf) {
+      contentType = 'application/pdf';
+    }
 
     res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Length', buffer.length);
+    res.setHeader('Content-Length', fetched.buffer.length);
+    res.setHeader('Content-Disposition', 'inline');
     res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.status(200).send(buffer);
+    return res.status(200).send(fetched.buffer);
   } catch (error) {
+    console.error('[getSessionDocumentContent] error:', error);
     return res.status(500).json({
-      message: error.message || 'Server error while streaming document content'
+      message: error.message || 'Server error while streaming document content',
     });
   }
 };
