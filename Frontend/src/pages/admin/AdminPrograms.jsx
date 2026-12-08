@@ -103,12 +103,34 @@ const canAdminUpdateProgram = (program = {}) => {
   return true;
 };
 
+// هل البرنامج خاص بالمدير (وليس برنامج مدرب)؟
+const isAdminOwnProgram = (program = {}) => {
+  const userInfo = getUserInfo();
+  const user = userInfo.user || userInfo;
+  const toId = (value) => String(value?._id || value?.id || value || '');
+  const myId = toId(user._id || user.id);
+
+  const ownerRole = String(
+    program.created_by_role || program.creator_role || program.created_by?.role || program.trainer_id?.role || ''
+  ).toLowerCase();
+  if (ownerRole) return ownerRole === 'admin';
+
+  const owners = [program.trainer_id, program.created_by, program.owner_id, program.user_id].filter(Boolean);
+  if (myId && owners.some((owner) => toId(owner) === myId)) return true;
+
+  const trainerName = String(program.trainer_name || '').trim();
+  if (!trainerName) return !program.trainer_id;
+  const adminNames = ['الإدارة', 'المدير', user.full_name, user.fullName, user.name].filter(Boolean);
+  return !program.trainer_id && adminNames.includes(trainerName);
+};
+
 const CHIPS = [
   { key: 'all', label: 'الكل' },
   { key: 'قيد_الانتظار', label: 'بانتظار الموافقة' },
   { key: 'معتمد', label: 'معتمدة' },
   { key: 'منشور', label: 'منشورة' },
-  { key: 'مرفوض', label: 'مرفوضة' },
+  { key: 'غير_منشور', label: 'غير منشورة' },
+  { key: 'مرفوض', label: 'غير معتمدة' },
 ];
 
 export default function AdminPrograms() {
@@ -116,6 +138,7 @@ export default function AdminPrograms() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [togglingRegId, setTogglingRegId] = useState(null);
+  const [statusBusyId, setStatusBusyId] = useState(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
@@ -190,7 +213,11 @@ export default function AdminPrograms() {
   const fetchPrograms = async () => {
     try {
       const token = getToken();
-      const url = `${API_URL}/programs/admin/all${statusFilter !== 'all' ? `?status=${statusFilter}` : ''}`;
+      // برامج المدير غير المنشورة محفوظة في الخادم بالحالة (معتمد)
+      // وبرامج المدربين المعتمدة تشمل (معتمد) و(منشور)
+      const serverStatus =
+        statusFilter === 'غير_منشور' ? 'معتمد' : statusFilter === 'معتمد' ? 'all' : statusFilter;
+      const url = `${API_URL}/programs/admin/all${serverStatus !== 'all' ? `?status=${encodeURIComponent(serverStatus)}` : ''}`;
 
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -383,34 +410,46 @@ export default function AdminPrograms() {
   };
 
   // إدارة حالة البرنامج عبر POST /api/programs/admin/manage-status
+  const sendStatusAction = async (program, action) => {
+    const res = await fetch(`${API_URL}/programs/admin/manage-status`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${getToken()}`,
+      },
+      body: JSON.stringify({
+        program_id: program.id || program._id,
+        action,
+        ...(action === 'reject' ? { reason: 'تم إلغاء اعتماد البرنامج من قبل الإدارة' } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || data.message || 'فشل في تحديث حالة البرنامج');
+  };
+
   const handleManageStatus = async (program, action) => {
+    const programId = program.id || program._id;
+    if (statusBusyId) return;
+    setStatusBusyId(programId);
     try {
-      const token = getToken();
-      const programId = program.id || program._id;
-
-      const res = await fetch(`${API_URL}/programs/admin/manage-status`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ program_id: programId, action }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || data.message || 'فشل في تحديث حالة البرنامج');
-
+      await sendStatusAction(program, action);
+      // برنامج المدرب: الاعتماد يجعله ظاهراً للطلاب مباشرة
+      if (action === 'approve' && !isAdminOwnProgram(program)) {
+        await sendStatusAction(program, 'publish');
+      }
       toast({
         title: 'تم بنجاح',
         description: 'تم تحديث حالة البرنامج بنجاح',
       });
-      fetchPrograms();
     } catch (err) {
       toast({
         title: 'خطأ',
         description: err.message,
         variant: 'destructive',
       });
+    } finally {
+      setStatusBusyId(null);
+      fetchPrograms();
     }
   };
 
@@ -438,7 +477,7 @@ export default function AdminPrograms() {
 
       toast({
         title: 'تم الرفض',
-        description: 'تم رفض البرنامج وإرسال سبب الرفض للمدرب',
+        description: 'أصبح البرنامج غير معتمد',
       });
       setRejectModalOpen(false);
       setItemToReject(null);
@@ -628,11 +667,20 @@ export default function AdminPrograms() {
     }
   };
 
-  const filtered = programs.filter((program) =>
-    !search ||
-    program.title?.toLowerCase().includes(search.toLowerCase()) ||
-    program.trainer_name?.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = programs.filter((program) => {
+    if (statusFilter === 'غير_منشور' && !(program.status === 'معتمد' && isAdminOwnProgram(program))) return false;
+    if (
+      statusFilter === 'معتمد' &&
+      (isAdminOwnProgram(program) || !['معتمد', 'منشور'].includes(program.status))
+    ) return false;
+    if (statusFilter === 'منشور' && !isAdminOwnProgram(program)) return false;
+
+    return (
+      !search ||
+      program.title?.toLowerCase().includes(search.toLowerCase()) ||
+      program.trainer_name?.toLowerCase().includes(search.toLowerCase())
+    );
+  });
 
   const activeProgramEditable = activeProgram ? canAdminUpdateProgram(activeProgram) : false;
 
@@ -725,7 +773,12 @@ export default function AdminPrograms() {
                   const title = program.title;
                   const status = program.status;
                   const isPublished = status === 'منشور';
+                  const isTrainerProgram = !isAdminOwnProgram(program);
                   const isApproved = status === 'معتمد';
+                  // برنامج المدير المعتمد وغير المنشور يظهر (غير منشورة)
+                  const isUnpublished = isApproved && !isTrainerProgram;
+                  // برنامج المدرب: معتمد أو غير معتمد فقط
+                  const isTrainerApproved = isTrainerProgram && (isApproved || isPublished);
                   const isPending = status === 'قيد_الانتظار';
                   const isRejected = status === 'مرفوض';
                   const isRegOpen = program.is_registration_open !== false;
@@ -817,14 +870,22 @@ export default function AdminPrograms() {
                         <span className={cn(
                           'inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-md capitalize',
                           isPublished && 'bg-emerald-500/15 text-emerald-700',
-                          isApproved && 'bg-blue-500/15 text-blue-700',
+                          isTrainerApproved && 'bg-emerald-500/15 text-emerald-700',
+                          isUnpublished && 'bg-slate-500/15 text-slate-700',
                           isPending && 'bg-amber-500/15 text-amber-700',
                           isRejected && 'bg-destructive/15 text-destructive',
                         )}>
-                          {isPublished && <CheckCircle2 className="w-3 h-3" />}
+                          {(isPublished || isTrainerApproved) && <CheckCircle2 className="w-3 h-3" />}
                           {isPending && <AlertCircle className="w-3 h-3" />}
+                          {isUnpublished && <EyeOff className="w-3 h-3" />}
                           {isRejected && <XCircle className="w-3 h-3" />}
-                          {status || 'قيد_الانتظار'}
+                          {isUnpublished
+                            ? 'غير منشورة'
+                            : isTrainerApproved
+                            ? 'معتمد'
+                            : isRejected && isTrainerProgram
+                            ? 'غير معتمد'
+                            : (status || 'قيد_الانتظار').replace(/_/g, ' ')}
                         </span>
                       </td>
 
@@ -834,7 +895,8 @@ export default function AdminPrograms() {
                             <>
                               <Button
                                 size="sm"
-                                onClick={() => handleManageStatus(program, 'approve')}
+                                disabled={statusBusyId === programId}
+                              onClick={() => handleManageStatus(program, 'approve')}
                                 className="h-7 px-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1 cursor-pointer"
                               >
                                 <CheckCircle2 className="w-3 h-3" />
@@ -851,7 +913,30 @@ export default function AdminPrograms() {
                               </Button>
                             </>
                           )}
-                          {isApproved && (
+                          {isTrainerApproved && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={statusBusyId === programId}
+                              onClick={() => handleManageStatus(program, 'reject')}
+                              className="h-7 px-2 text-[11px] font-bold text-destructive hover:bg-destructive/10 border-destructive/30 rounded-lg gap-1 cursor-pointer"
+                            >
+                              <XCircle className="w-3 h-3" />
+                              إلغاء الاعتماد
+                            </Button>
+                          )}
+                          {isTrainerProgram && isRejected && (
+                            <Button
+                              size="sm"
+                              disabled={statusBusyId === programId}
+                              onClick={() => handleManageStatus(program, 'approve')}
+                              className="h-7 px-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              اعتماد
+                            </Button>
+                          )}
+                          {isUnpublished && (
                             <Button
                               size="sm"
                               onClick={() => handleManageStatus(program, 'publish')}
@@ -861,7 +946,7 @@ export default function AdminPrograms() {
                               نشر
                             </Button>
                           )}
-                          {isPublished && (
+                          {isPublished && !isTrainerProgram && (
                             <Button
                               size="sm"
                               variant="outline"
@@ -1406,7 +1491,7 @@ export default function AdminPrograms() {
                 rows={3}
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
-                placeholder="اكتب سبب الرفض هنا..."
+                placeholder="اكتب السبب هنا..."
                 className="w-full p-2.5 text-xs font-semibold rounded-xl border border-border/60 bg-secondary/40 focus:outline-none focus:ring-2 focus:ring-primary text-right text-foreground"
                 required
               />

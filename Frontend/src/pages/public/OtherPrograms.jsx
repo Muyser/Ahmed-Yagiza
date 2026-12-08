@@ -59,6 +59,82 @@ const isWorkshopProgram = (program) => {
   );
 };
 
+// برامج الإدارة لا تظهر في هذه الصفحة
+const isAdminProgram = (program) => {
+  const role = String(
+    program?.created_by_role ||
+      program?.creator_role ||
+      program?.trainer_id?.role ||
+      program?.trainer?.role ||
+      program?.created_by?.role ||
+      ""
+  ).toLowerCase();
+  if (role) return role === "admin";
+
+  const trainerName = String(program?.trainer_name || "").trim();
+  if (["الإدارة", "المدير"].includes(trainerName)) return true;
+  return !trainerName && !program?.trainer_id && !program?.trainer && !program?.instructor;
+};
+
+// يظهر هنا فقط برنامج المدرب الذي يظهر (معتمد) في صفحة المدير،
+// وهو محفوظ في الخادم بحالة (معتمد) أو (منشور)
+const isApprovedTrainerProgram = (program) =>
+  Boolean(program) &&
+  program.is_active !== false &&
+  ["معتمد", "منشور"].includes(String(program.status || "").trim()) &&
+  !isAdminProgram(program);
+
+const getOwnerId = (program) => {
+  const owners = [
+    program?.trainer_id,
+    program?.trainer,
+    program?.instructor_id,
+    program?.instructor,
+    program?.created_by,
+  ];
+  for (const owner of owners) {
+    const id = String(owner?._id || owner?.id || owner || "").trim();
+    if (/^[a-f\d]{24}$/i.test(id)) return id;
+  }
+  return "";
+};
+
+// التأكد من الخادم أن صاحب كل برنامج مدرب وليس مديراً
+const keepTrainerPrograms = async (items) => {
+  const candidates = items.filter(isApprovedTrainerProgram);
+  const ownerIds = [...new Set(candidates.map(getOwnerId).filter(Boolean))];
+  const profiles = {};
+  const notTrainers = new Set();
+
+  await Promise.all(
+    ownerIds.map(async (ownerId) => {
+      try {
+        const res = await fetch(`${apiUrl}/auth/trainers/${encodeURIComponent(ownerId)}`);
+        if (res.status === 404) {
+          notTrainers.add(ownerId);
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        const profile = data.trainer || data.user || data;
+        const role = String(profile?.role || "").toLowerCase();
+        if (role && role !== "trainer") {
+          notTrainers.add(ownerId);
+        } else {
+          profiles[ownerId] = profile;
+        }
+      } catch {
+        // Keep the program when the check itself cannot be completed
+      }
+    })
+  );
+
+  return {
+    profiles,
+    programs: candidates.filter((program) => !notTrainers.has(getOwnerId(program))),
+  };
+};
+
 const extractTrainerMeta = (program, fallbackIndex = 0) => {
   const candidateObj =
     (program?.trainer && typeof program.trainer === "object" ? program.trainer : null) ||
@@ -232,8 +308,10 @@ export default function OtherPrograms() {
               ? data.data
               : [];
 
+        const result = await keepTrainerPrograms(items);
         if (isMounted) {
-          setPrograms(items);
+          setTrainerProfilesById((prev) => ({ ...prev, ...result.profiles }));
+          setPrograms(result.programs);
         }
       } catch (error) {
         console.error("Error fetching other programs:", error);
@@ -294,9 +372,9 @@ export default function OtherPrograms() {
     [programs]
   );
 
-  // الفلترة لجلب البرامج التي حالتها 'معتمد' فقط
+  // برامج المدربين المعتمدة فقط
   const approvedPrograms = useMemo(
-    () => safePrograms.filter((p) => p && p.is_active !== false && p.status === "معتمد"),
+    () => safePrograms.filter(isApprovedTrainerProgram),
     [safePrograms]
   );
 

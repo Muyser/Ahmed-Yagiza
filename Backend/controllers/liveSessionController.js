@@ -1,5 +1,6 @@
 import streamifier from 'streamifier';
 import mongoose from 'mongoose';
+import jwt from 'jsonwebtoken';
 import cloudinary from '../config/cloudinary.js';
 import LiveSession from '../models/LiveSession.js';
 import Booking from '../models/Booking.js';
@@ -66,6 +67,74 @@ const emitToSession = (req, sessionId, eventName, payload) => {
   if (io) {
     io.to(`session:${sessionId}`).emit(eventName, payload);
   }
+};
+
+// ===== صوت القاعة المباشر: الطالب والمدرب والمدير يتحدثون ويسمعون بعضهم =====
+const attachVoiceToSocket = (socket, io) => {
+  let room = null;
+
+  const leaveVoice = () => {
+    if (!room) return;
+    const previous = room;
+    room = null;
+    socket.leave(previous);
+    socket.to(previous).emit('voice:peer-left', { id: socket.id });
+  };
+
+  socket.on('voice:join', async (payload, reply) => {
+    const respond = typeof reply === 'function' ? reply : () => {};
+    try {
+      const sessionId = String(payload?.sessionId || '');
+      const decoded = jwt.verify(socket.handshake.auth?.token || '', process.env.JWT_SECRET);
+      const userId = String(
+        decoded.id || decoded._id || decoded.userId || decoded.user?._id || decoded.user?.id || ''
+      );
+      if (!mongoose.isValidObjectId(sessionId) || !mongoose.isValidObjectId(userId)) {
+        return respond({ ok: false, message: 'بيانات الدخول إلى الصوت غير صالحة' });
+      }
+
+      // Only people who entered the room (PIN / trainer / admin) can talk and listen
+      const isInside = await LiveSession.exists({
+        _id: sessionId,
+        attendance: { $elemMatch: { user_id: userId, left_at: null } },
+      });
+      if (!isInside) {
+        return respond({ ok: false, message: 'يجب الدخول إلى القاعة أولاً' });
+      }
+      if (!socket.connected) return;
+
+      leaveVoice();
+      room = `voice:${sessionId}`;
+      const peers = [...(io.sockets.adapter.rooms.get(room) || [])];
+      socket.join(room);
+      respond({ ok: true, peers });
+    } catch (err) {
+      console.warn('[voice:join]', err.message);
+      respond({ ok: false, message: 'تعذر الاتصال بصوت القاعة' });
+    }
+  });
+
+  socket.on('voice:signal', ({ to, data } = {}) => {
+    if (!room || !data || !io.sockets.adapter.rooms.get(room)?.has(to)) return;
+    io.to(to).emit('voice:signal', { from: socket.id, data });
+  });
+
+  socket.on('voice:leave', leaveVoice);
+  socket.on('disconnecting', leaveVoice);
+};
+
+// Turns voice on once, the first time anyone joins a live session
+const voiceReadyServers = new WeakSet();
+const ensureVoiceReady = (req) => {
+  const io = req.app?.get?.('io');
+  if (!io) {
+    console.warn("[voice] Socket.IO not found: add app.set('io', io) in your server file");
+    return;
+  }
+  if (voiceReadyServers.has(io)) return;
+  voiceReadyServers.add(io);
+  io.sockets.sockets.forEach((socket) => attachVoiceToSocket(socket, io));
+  io.on('connection', (socket) => attachVoiceToSocket(socket, io));
 };
 
 const buildAttendanceSummary = (attendance = []) => {
@@ -333,6 +402,40 @@ const buildCloudinaryCandidateUrls = (meta) => {
   return Array.from(new Set(candidates.filter(Boolean)));
 };
 
+const fetchSessionFile = async (fileUrl) => {
+  ensureCloudinaryConfigured();
+
+  const meta = parseCloudinaryUrl(fileUrl);
+  if (!meta || meta.cloudName !== process.env.CLOUDINARY_CLOUD_NAME) return null;
+
+  const fullPath = decodeURIComponent(meta.fullPath);
+  // Only files uploaded through live sessions
+  if (!fullPath.startsWith('live-sessions/materials/')) return null;
+
+  const isRaw = meta.resourceType === 'raw';
+  const downloadUrl = cloudinary.utils.private_download_url(
+    isRaw ? fullPath : decodeURIComponent(meta.publicIdWithoutExt),
+    isRaw ? '' : meta.format,
+    { resource_type: meta.resourceType, type: meta.deliveryType }
+  );
+
+  // Signed download first, then the normal URL
+  for (const url of [downloadUrl, fileUrl]) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return Buffer.from(await response.arrayBuffer());
+      console.warn(
+        '[document-content] Cloudinary status:',
+        response.status,
+        response.headers.get('x-cld-error') || ''
+      );
+    } catch (err) {
+      console.warn('[document-content] fetch error:', err.message);
+    }
+  }
+  return null;
+};
+
 // 1. جلب كافة الجلسات (المدير يرى الكل، المدرب يرى جلساته فقط)
 export const getAllLiveSessions = async (req, res) => {
   try {
@@ -429,6 +532,8 @@ export const openRoomForAdmin = async (req, res) => {
 // 2. الدخول إلى الجلسة مع التحقق من الحجز والتوقيت ومفتاح الدخول وتسجيل وقت الدخول
 export const joinLiveSession = async (req, res) => {
   try {
+    ensureVoiceReady(req);
+
     const { id } = req.params;
     const { room_code } = req.body || {};
     const userId = req.user._id;
@@ -883,123 +988,47 @@ export const updatePresentedDocument = async (req, res) => {
     res.status(500).json({ message: error.message || 'Server error while updating presented document' });
   }
 };
-// جلب بايتات المستند/الملف للعارض داخل الجلسة لتفادي مشاكل CORS أو صلاحيات 401/403
-// جلب بايتات المستند/الملف للعارض داخل الجلسة لتفادي مشاكل CORS أو صلاحيات 401/403
+
+// جلب محتوى الملف عبر الخادم لعرضه للطلاب
 export const getSessionDocumentContent = async (req, res) => {
   try {
-    ensureCloudinaryConfigured();
-
     const session = await LiveSession.findById(req.params.id);
     if (!session) {
       return res.status(404).json({ message: 'الجلسة غير موجودة' });
     }
 
+    const userId = req.user._id.toString();
+    const hasJoined = session.attendance.some(
+      (att) => att.user_id?.toString() === userId
+    );
+    if (!hasJoined && !hasFullRoomAccess(session, req.user)) {
+      return res.status(403).json({ message: 'يجب الانضمام إلى الجلسة أولاً' });
+    }
+
     const targetUrl = String(
-      req.query?.url || session.active_document?.file_url || ''
+      req.query.url || session.active_document?.file_url || ''
     ).trim();
 
-    let parsedUrl;
-    try {
-      parsedUrl = new URL(targetUrl);
-    } catch {
-      return res.status(400).json({ message: 'رابط الملف غير صالح' });
+    const belongsToSession =
+      targetUrl &&
+      (session.active_document?.file_url === targetUrl ||
+        session.messages.some((m) => m.file_url === targetUrl));
+    if (!belongsToSession) {
+      return res.status(403).json({ message: 'الملف لا ينتمي إلى هذه الجلسة' });
     }
 
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-      return res.status(400).json({ message: 'رابط الملف غير صالح' });
+    const buffer = await fetchSessionFile(targetUrl);
+    if (!buffer) {
+      return res.status(502).json({ message: 'تعذر جلب محتوى الملف من مصدر التخزين' });
     }
 
-    if (!ALLOWED_HOSTS.has(parsedUrl.hostname)) {
-      return res.status(403).json({ message: 'مصدر الملف غير مسموح به' });
-    }
-
-    const rawName = String(
-      req.query?.name || session.active_document?.file_name || ''
-    ).toLowerCase();
-    const expectPdf =
-      rawName.endsWith('.pdf') ||
-      parsedUrl.pathname.toLowerCase().endsWith('.pdf') ||
-      session.active_document?.file_type === 'pdf';
-
-    const fetchValidBinary = async (candidateUrl) => {
-      if (!candidateUrl) return null;
-      const response = await fetch(candidateUrl);
-      if (!response.ok) {
-        const cldError = response.headers.get('x-cld-error') || '';
-        console.warn(
-          `[getSessionDocumentContent] candidate failed (${response.status}${cldError ? ` - ${cldError}` : ''}): ${candidateUrl}`
-        );
-        return null;
-      }
-
-      const contentType = (response.headers.get('content-type') || '').toLowerCase();
-      const arrayBuffer = await response.arrayBuffer();
-
-      if (!isValidDocumentBuffer(arrayBuffer, contentType, expectPdf)) {
-        console.warn(
-          `[getSessionDocumentContent] invalid buffer (ct=${contentType}, expectPdf=${expectPdf}): ${candidateUrl}`
-        );
-        return null;
-      }
-
-      return {
-        buffer: Buffer.from(arrayBuffer),
-        contentType,
-      };
-    };
-
-    let fetched = await fetchValidBinary(targetUrl);
-
-    if (!fetched && parsedUrl.hostname.endsWith('cloudinary.com')) {
-      const meta = parseCloudinaryUrl(targetUrl);
-      const candidates = await buildCloudinaryCandidateUrls(meta, expectPdf);
-
-      if (expectPdf) {
-        candidates.sort((a, b) => {
-          const aRaw = a.includes('/raw/') ? 0 : 1;
-          const bRaw = b.includes('/raw/') ? 0 : 1;
-          return aRaw - bRaw;
-        });
-      }
-
-      for (const candidateUrl of candidates) {
-        if (!candidateUrl || candidateUrl === targetUrl) continue;
-        try {
-          const attempt = await fetchValidBinary(candidateUrl);
-          if (attempt) {
-            fetched = attempt;
-            break;
-          }
-        } catch (err) {
-          console.warn(
-            `[getSessionDocumentContent] fetch error for candidate ${candidateUrl}:`,
-            err?.message || err
-          );
-        }
-      }
-    }
-
-    if (!fetched) {
-      return res.status(502).json({
-        message: 'تعذر جلب محتوى الملف من مصدر التخزين',
-      });
-    }
-
-    let contentType = fetched.contentType || 'application/octet-stream';
-    if (contentType === 'application/octet-stream' && expectPdf) {
-      contentType = 'application/pdf';
-    }
-
-    res.setHeader('Content-Type', contentType);
-    res.setHeader('Content-Length', fetched.buffer.length);
-    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.status(200).send(fetched.buffer);
+    return res.status(200).send(buffer);
   } catch (error) {
     console.error('[getSessionDocumentContent] error:', error);
-    return res.status(500).json({
-      message: error.message || 'Server error while streaming document content',
-    });
+    return res.status(500).json({ message: 'تعذر تحميل الملف' });
   }
 };
 

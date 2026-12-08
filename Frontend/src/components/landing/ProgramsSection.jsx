@@ -13,6 +13,81 @@ const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
 const fallbackProgramImage =
   "https://via.placeholder.com/1080x1080?text=Program";
 
+const isAdminProgram = (program) => {
+  const role = String(
+    program?.created_by_role ||
+      program?.creator_role ||
+      program?.trainer_id?.role ||
+      program?.trainer?.role ||
+      program?.created_by?.role ||
+      ""
+  ).toLowerCase();
+  if (role) return role === "admin";
+
+  const trainerName = String(program?.trainer_name || "").trim();
+  if (["الإدارة", "المدير"].includes(trainerName)) return true;
+  return !trainerName && !program?.trainer_id && !program?.trainer && !program?.instructor;
+};
+
+const getOwnerId = (program) => {
+  const owners = [
+    program?.trainer_id,
+    program?.trainer,
+    program?.instructor_id,
+    program?.instructor,
+    program?.created_by,
+  ];
+  for (const owner of owners) {
+    const id = String(owner?._id || owner?.id || owner || "").trim();
+    if (/^[a-f\d]{24}$/i.test(id)) return id;
+  }
+  return "";
+};
+
+// دورة تدريبية منشورة وفعالة
+const isPublishedCourse = (program) =>
+  Boolean(program) &&
+  program.is_active !== false &&
+  program.type === "دورة_تدريبية" &&
+  program.status === "منشور";
+
+// الإبقاء على برامج المدير فقط، مع التأكد من الخادم أن صاحب البرنامج ليس مدرباً
+const keepAdminPrograms = async (items) => {
+  const candidates = items.filter(isPublishedCourse);
+  const ownerIds = [
+    ...new Set(
+      candidates
+        .filter((program) => !isAdminProgram(program))
+        .map(getOwnerId)
+        .filter(Boolean)
+    ),
+  ];
+  const adminIds = new Set();
+
+  await Promise.all(
+    ownerIds.map(async (ownerId) => {
+      try {
+        const res = await fetch(`${apiUrl}/auth/trainers/${encodeURIComponent(ownerId)}`);
+        if (res.status === 404) {
+          adminIds.add(ownerId);
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        const profile = data.trainer || data.user || data;
+        const role = String(profile?.role || "").toLowerCase();
+        if (role && role !== "trainer") adminIds.add(ownerId);
+      } catch {
+        // Not confirmed as an admin program, so it stays hidden here
+      }
+    })
+  );
+
+  return candidates.filter(
+    (program) => isAdminProgram(program) || adminIds.has(getOwnerId(program))
+  );
+};
+
 // شارة تفاعلية توضح ما إذا كان التسجيل مفتوحاً أو مغلقاً للبرنامج
 export function RegistrationStatusBadge({ isOpen }) {
   if (isOpen) {
@@ -59,8 +134,9 @@ export default function ProgramsSection({ limit }) {
               ? data.data
               : [];
 
+        const adminPrograms = await keepAdminPrograms(items);
         if (isMounted) {
-          setPrograms(items);
+          setPrograms(adminPrograms);
         }
       } catch (error) {
         console.error("Error fetching training programs:", error);
@@ -97,17 +173,8 @@ export default function ProgramsSection({ limit }) {
     setPreviewProgram(program);
   };
 
-  // الفلترة الصارمة: نوع 'دورة_تدريبية' + حالة 'منشور' فقط
-  const safePrograms = Array.isArray(programs) ? programs : [];
-  const active = safePrograms
-    .filter(
-      (p) =>
-        p &&
-        p.is_active !== false &&
-        p.type === "دورة_تدريبية" &&
-        p.status === "منشور",
-    )
-    .slice(0, limit);
+  // برامج المدير المنشورة فقط
+  const active = programs.slice(0, limit);
 
   const previewImageSrc =
     previewProgram?.image_url || fallbackProgramImage;
