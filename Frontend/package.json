@@ -11,6 +11,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@aiden0z/pptx-renderer": "^1.4.0",
     "@base44/sdk": "^0.8.59",
     "@base44/vite-plugin": "^1.0.51",
     "@hello-pangea/dnd": "^17.0.0",

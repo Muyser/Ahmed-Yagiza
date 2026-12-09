@@ -49,7 +49,42 @@ const isSameOriginOrApi = (targetUrl = '') => {
 };
 
 const RTC_CONFIG = {
-  iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    // Optional relay server for networks that block direct connections
+    ...(import.meta.env.VITE_TURN_URL
+      ? [
+          {
+            urls: import.meta.env.VITE_TURN_URL,
+            username: import.meta.env.VITE_TURN_USERNAME || '',
+            credential: import.meta.env.VITE_TURN_CREDENTIAL || '',
+          },
+        ]
+      : []),
+  ],
+};
+
+// Upload shared between everyone watching this camera in large size
+const LARGE_VIDEO_BUDGET = 6000000;
+
+const getVideoEncoding = (quality, largeViewers, cameraHeight) => {
+  if (quality === 'off') return { active: false };
+  let height = 180;
+  let maxBitrate = 150000;
+  let maxFramerate = 15;
+  if (quality === 'high') {
+    maxBitrate = Math.round(
+      Math.min(2500000, Math.max(250000, LARGE_VIDEO_BUDGET / Math.max(1, largeViewers)))
+    );
+    height = maxBitrate >= 1200000 ? 720 : maxBitrate >= 500000 ? 480 : 360;
+    maxFramerate = maxBitrate >= 500000 ? 30 : 20;
+  }
+  return {
+    active: true,
+    maxBitrate,
+    maxFramerate,
+    scaleResolutionDownBy: Math.max(1, (cameraHeight || 720) / height),
+  };
 };
 
 const CLEAR_VIDEO_CONSTRAINTS = {
@@ -261,20 +296,136 @@ const docTypeLabelAr = (fileType = '') => {
   }
 };
 
-// ===== Live room voice: everyone (student / trainer / admin) can talk and listen =====
-function useRoomVoice(socket, sessionId, onMicLost) {
+// ===== Live room voice and cameras: one connection per person carries both =====
+function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStageClock }) {
   const peersRef = useRef(new Map());
   const micTrackRef = useRef(null);
   const aliveRef = useRef(true);
+  const cameraTrackRef = useRef(null);
+  const socketRef = useRef(socket);
+  const selfRef = useRef(self);
   const onMicLostRef = useRef(onMicLost);
+  const onPeerStateRef = useRef(onPeerState);
+  const onStageClockRef = useRef(onStageClock);
+  const [cameraStreams, setCameraStreams] = useState({});
+  // The video file the trainer is playing, sent live until the uploaded copy is ready
+  const stageTracksRef = useRef({ id: '', audio: null, video: null });
+  const [liveStage, setLiveStage] = useState(null);
   const [soundBlocked, setSoundBlocked] = useState(false);
   const [voiceError, setVoiceError] = useState('');
   const serverStateRef = useRef('connecting');
   const meterRef = useRef(null);
 
   useEffect(() => {
+    socketRef.current = socket;
+    selfRef.current = self;
     onMicLostRef.current = onMicLost;
+    onPeerStateRef.current = onPeerState;
+    onStageClockRef.current = onStageClock;
   });
+
+  // Tells one person, or everyone, whether my camera and microphone are on
+  const sendMyState = useCallback((peerId) => {
+    const state = {
+      ...selfRef.current,
+      is_camera_on: Boolean(cameraTrackRef.current),
+      is_mic_on: Boolean(micTrackRef.current),
+      stage_id: stageTracksRef.current.id,
+    };
+    const targets = peerId ? [peerId] : [...peersRef.current.keys()];
+    targets.forEach((to) => socketRef.current?.emit('voice:signal', { to, data: { state } }));
+  }, []);
+
+  // Sends each viewer only the video size they are actually looking at
+  const tuneCameraQuality = useCallback(() => {
+    const camera = cameraTrackRef.current;
+    if (!camera) return;
+    const peers = [...peersRef.current.values()];
+    const cameraHeight = camera.getSettings?.().height;
+    const largeViewers = peers.filter((peer) => peer.quality === 'high').length;
+    peers.forEach((peer) => {
+      peer.tuning = peer.tuning
+        .then(async () => {
+          if (!peer.videoSender || peer.pc.signalingState !== 'stable') return;
+          const params = peer.videoSender.getParameters();
+          if (!params.encodings?.length) return;
+          Object.assign(params.encodings[0], getVideoEncoding(peer.quality, largeViewers, cameraHeight));
+          await peer.videoSender.setParameters(params);
+        })
+        .catch(() => {});
+    });
+  }, []);
+
+  const sendStageVideo = useCallback((onlyPeer) => {
+    const { id, audio, video } = stageTracksRef.current;
+    const peers = [...peersRef.current.values()];
+    const waiting = peers.filter((peer) => id && peer.stageDoneId !== id);
+    (onlyPeer ? [onlyPeer] : peers).forEach((peer) => {
+      const isWaiting = waiting.includes(peer);
+      peer.tuning = peer.tuning
+        .then(async () => {
+          if (!peer.stageVideoSender) return;
+          await peer.stageAudioSender.replaceTrack(isWaiting ? audio : null);
+          await peer.stageVideoSender.replaceTrack(isWaiting ? video : null);
+          if (!isWaiting || peer.pc.signalingState !== 'stable') return;
+          const params = peer.stageVideoSender.getParameters();
+          if (!params.encodings?.length) return;
+          params.encodings[0].maxBitrate = Math.round(
+            Math.min(4000000, Math.max(400000, 10000000 / waiting.length))
+          );
+          await peer.stageVideoSender.setParameters(params);
+        })
+        .catch((err) => console.warn('[stage]', err?.message));
+    });
+  }, []);
+
+  const setStageTracks = useCallback(
+    (next) => {
+      const previousId = stageTracksRef.current.id;
+      stageTracksRef.current = next || { id: '', audio: null, video: null };
+      sendStageVideo();
+      if (previousId !== stageTracksRef.current.id) sendMyState();
+    },
+    [sendMyState, sendStageVideo]
+  );
+
+  // A student tells the trainer that the uploaded copy is now playing
+  const finishLiveStage = useCallback((stageId) => {
+    peersRef.current.forEach((peer, peerId) => {
+      if (peer.state?.stage_id === stageId) {
+        socketRef.current?.emit('voice:signal', { to: peerId, data: { stageDone: stageId } });
+      }
+    });
+  }, []);
+
+  const sendStageClock = useCallback((clock) => {
+    [...peersRef.current.keys()].forEach((to) =>
+      socketRef.current?.emit('voice:signal', { to, data: { clock } })
+    );
+  }, []);
+
+  const getMicTrack = useCallback(() => micTrackRef.current, []);
+
+  const setCameraTrack = useCallback(
+    (track) => {
+      cameraTrackRef.current = track;
+      peersRef.current.forEach(({ videoSender }) => {
+        videoSender?.replaceTrack(track).catch((err) => console.warn('[camera]', err?.message));
+      });
+      tuneCameraQuality();
+      sendMyState();
+    },
+    [sendMyState, tuneCameraQuality]
+  );
+
+  // quality: 'high' (large), 'low' (small), 'off' (scrolled out of view)
+  const setWatchQuality = useCallback((userKey, quality) => {
+    peersRef.current.forEach((peer, peerId) => {
+      if (peer.userKey !== userKey || peer.requestedQuality === quality) return;
+      peer.requestedQuality = quality;
+      socketRef.current?.emit('voice:signal', { to: peerId, data: { quality } });
+    });
+  }, []);
 
   const enableSound = useCallback(() => {
     setSoundBlocked(false);
@@ -297,6 +448,13 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       peer.pc.close();
       peer.audio.pause();
       peer.audio.srcObject = null;
+      setLiveStage((prev) => (prev && prev.stream === peer.stageStream ? null : prev));
+      const stillHere = [...peers.values()].some((other) => other.userKey === peer.userKey);
+      if (peer.userKey && !stillHere) {
+        setCameraStreams(({ [peer.userKey]: _gone, ...rest }) => rest);
+        onPeerStateRef.current?.({ ...peer.state, is_camera_on: false, is_mic_on: false }, true);
+      }
+      tuneCameraQuality();
     };
     const closeAll = () => [...peers.keys()].forEach(closePeer);
     const send = (to, data) => socket.emit('voice:signal', { to, data });
@@ -308,18 +466,71 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       send(peerId, { description: peer.pc.localDescription });
     };
 
+    const showCamera = (peer) => {
+      if (!peer.userKey) return;
+      const stream = peer.state?.is_camera_on ? peer.videoStream : null;
+      setCameraStreams((prev) => {
+        if ((prev[peer.userKey] || null) === stream) return prev;
+        const { [peer.userKey]: _old, ...rest } = prev;
+        return stream ? { ...rest, [peer.userKey]: stream } : rest;
+      });
+    };
+
+    const isHostPeer = (peer) => ['admin', 'trainer'].includes(peer.state?.role);
+
+    const showStage = (peer) => {
+      const stageId = (isHostPeer(peer) && peer.state.stage_id) || '';
+      setLiveStage((prev) => {
+        if (stageId && peer.stageStream) {
+          return prev?.id === stageId && prev.stream === peer.stageStream
+            ? prev
+            : { id: stageId, stream: peer.stageStream };
+        }
+        return prev && prev.stream === peer.stageStream ? null : prev;
+      });
+    };
+
     const createPeer = (peerId, isCaller) => {
       closePeer(peerId);
       const pc = new RTCPeerConnection(RTC_CONFIG);
       const audio = new Audio();
       audio.autoplay = true;
-      const peer = { pc, audio, sender: null, candidates: [], queue: Promise.resolve() };
+      const peer = {
+        pc,
+        audio,
+        sender: null,
+        videoSender: null,
+        videoStream: null,
+        stageAudioSender: null,
+        stageVideoSender: null,
+        stageStream: null,
+        stageDoneId: '',
+        userKey: '',
+        state: null,
+        quality: ['admin', 'trainer'].includes(selfRef.current.role) ? 'high' : 'low',
+        requestedQuality: '',
+        candidates: [],
+        queue: Promise.resolve(),
+        tuning: Promise.resolve(),
+      };
       peers.set(peerId, peer);
 
       pc.onicecandidate = ({ candidate }) => {
         if (candidate) send(peerId, { candidate });
       };
-      pc.ontrack = ({ track }) => {
+      pc.ontrack = ({ track, transceiver }) => {
+        // Order in every connection: microphone, camera, stage sound, stage video
+        if (pc.getTransceivers().indexOf(transceiver) >= 2) {
+          peer.stageStream = peer.stageStream || new MediaStream();
+          peer.stageStream.addTrack(track);
+          showStage(peer);
+          return;
+        }
+        if (track.kind === 'video') {
+          peer.videoStream = new MediaStream([track]);
+          showCamera(peer);
+          return;
+        }
         audio.srcObject = new MediaStream([track]);
         audio.play().catch((err) => {
           if (active && err?.name === 'NotAllowedError') setSoundBlocked(true);
@@ -333,6 +544,10 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       if (isCaller) {
         peer.sender = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
         if (micTrackRef.current) peer.sender.replaceTrack(micTrackRef.current).catch(() => {});
+        peer.videoSender = pc.addTransceiver('video', { direction: 'sendrecv' }).sender;
+        if (cameraTrackRef.current) peer.videoSender.replaceTrack(cameraTrackRef.current).catch(() => {});
+        peer.stageAudioSender = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender;
+        peer.stageVideoSender = pc.addTransceiver('video', { direction: 'sendrecv' }).sender;
       }
       return peer;
     };
@@ -344,6 +559,28 @@ function useRoomVoice(socket, sessionId, onMicLost) {
         else peer.candidates.push(data.candidate);
         return;
       }
+      if (data.state) {
+        peer.state = data.state;
+        peer.userKey = String(data.state.user_key || '');
+        onPeerStateRef.current?.(data.state);
+        showCamera(peer);
+        showStage(peer);
+        return;
+      }
+      if (data.clock) {
+        if (isHostPeer(peer)) onStageClockRef.current?.(data.clock);
+        return;
+      }
+      if (data.stageDone) {
+        peer.stageDoneId = data.stageDone;
+        sendStageVideo();
+        return;
+      }
+      if (data.quality) {
+        peer.quality = data.quality;
+        tuneCameraQuality();
+        return;
+      }
       if (!data.description) return;
       await pc.setRemoteDescription(data.description);
       for (const candidate of peer.candidates.splice(0)) {
@@ -351,14 +588,26 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       }
       if (data.description.type === 'offer') {
         if (!peer.sender) {
-          const [transceiver] = pc.getTransceivers();
-          transceiver.direction = 'sendrecv';
-          peer.sender = transceiver.sender;
-          if (micTrackRef.current) await peer.sender.replaceTrack(micTrackRef.current);
+          for (const [index, transceiver] of pc.getTransceivers().entries()) {
+            transceiver.direction = 'sendrecv';
+            if (index >= 2) {
+              if (transceiver.receiver.track.kind === 'video') peer.stageVideoSender = transceiver.sender;
+              else peer.stageAudioSender = transceiver.sender;
+            } else if (transceiver.receiver.track.kind === 'video') {
+              peer.videoSender = transceiver.sender;
+              if (cameraTrackRef.current) await peer.videoSender.replaceTrack(cameraTrackRef.current);
+            } else {
+              peer.sender = transceiver.sender;
+              if (micTrackRef.current) await peer.sender.replaceTrack(micTrackRef.current);
+            }
+          }
         }
         await pc.setLocalDescription(await pc.createAnswer());
         send(peerId, { description: pc.localDescription });
+        sendMyState(peerId);
       }
+      tuneCameraQuality();
+      if (stageTracksRef.current.id) sendStageVideo(peer);
     };
 
     const onSignal = ({ from, data } = {}) => {
@@ -392,7 +641,9 @@ function useRoomVoice(socket, sessionId, onMicLost) {
         setVoiceError('');
         result.peers.forEach((peerId) => {
           createPeer(peerId, true);
-          sendOffer(peerId).catch((err) => console.warn('[voice]', err?.message || err));
+          sendOffer(peerId)
+            .then(() => sendMyState(peerId))
+            .catch((err) => console.warn('[voice]', err?.message || err));
         });
       });
     };
@@ -426,7 +677,7 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       if (socket.connected) socket.emit('voice:leave');
       closeAll();
     };
-  }, [socket, sessionId]);
+  }, [socket, sessionId, sendMyState, tuneCameraQuality, sendStageVideo]);
 
   const stopMic = useCallback(() => {
     const track = micTrackRef.current;
@@ -438,7 +689,8 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       track.stop();
     }
     peersRef.current.forEach(({ sender }) => sender?.replaceTrack(null).catch(() => {}));
-  }, []);
+    if (track) sendMyState();
+  }, [sendMyState]);
 
   const startMic = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
@@ -469,7 +721,8 @@ function useRoomVoice(socket, sessionId, onMicLost) {
       onMicLostRef.current?.();
     };
     peersRef.current.forEach(({ sender }) => sender?.replaceTrack(track).catch(() => {}));
-  }, [stopMic]);
+    sendMyState();
+  }, [stopMic, sendMyState]);
 
   // Release the microphone when leaving the room
   useEffect(() => {
@@ -512,7 +765,225 @@ function useRoomVoice(socket, sessionId, onMicLost) {
     };
   }, []);
 
-  return { startMic, stopMic, soundBlocked, enableSound, voiceError, getVoiceStats };
+  return {
+    startMic,
+    stopMic,
+    soundBlocked,
+    enableSound,
+    voiceError,
+    getVoiceStats,
+    cameraStreams,
+    setCameraTrack,
+    setWatchQuality,
+    liveStage,
+    setStageTracks,
+    finishLiveStage,
+    sendStageClock,
+    getMicTrack,
+  };
+}
+
+// The trainer's video on the student's screen: live at once, then the uploaded copy
+function StudentStageVideo({ fileUrl, liveStage, sync, muted, onNeedMute, onFileReady, style, className }) {
+  const liveRef = useRef(null);
+  const fileRef = useRef(null);
+  const [fileReady, setFileReady] = useState(false);
+  const [livePlaying, setLivePlaying] = useState(false);
+  const liveId = liveStage?.id || '';
+  const liveStream = liveStage?.stream || null;
+  const showLive = Boolean(liveStream) && !fileReady;
+  const callbacksRef = useRef({ onNeedMute, onFileReady });
+  useEffect(() => {
+    callbacksRef.current = { onNeedMute, onFileReady };
+  });
+
+  const playElement = useCallback((el) => {
+    el?.play().catch((err) => {
+      if (err?.name === 'NotAllowedError' && !el.muted) callbacksRef.current.onNeedMute?.();
+    });
+  }, []);
+
+  useEffect(() => {
+    setFileReady(false);
+  }, [fileUrl, liveId]);
+
+  useEffect(() => {
+    const el = liveRef.current;
+    setLivePlaying(false);
+    if (!el || !liveStream || !showLive) return;
+    el.srcObject = liveStream;
+    playElement(el);
+  }, [liveStream, showLive, muted, playElement]);
+
+  // Keep the uploaded copy at the same moment as the trainer's video
+  useEffect(() => {
+    const el = fileRef.current;
+    if (!el || !fileUrl) return undefined;
+    const follow = () => {
+      const elapsed = sync.isPlaying && sync.at ? (Date.now() - sync.at) / 1000 : 0;
+      const target = (sync.currentTime || 0) + elapsed;
+      const drift = Math.abs(el.currentTime - target);
+      const canSeek = el.readyState >= 1 && !el.seeking;
+      // While it is still buffering, jump only for a large difference
+      if (canSeek && drift > (el.readyState >= 3 ? 1.5 : 10) && !(target >= el.duration)) {
+        el.currentTime = target;
+      }
+      if (sync.isPlaying) {
+        if (el.paused && !(target >= el.duration)) playElement(el);
+      } else if (!el.paused) {
+        el.pause();
+      }
+    };
+    follow();
+    el.addEventListener('loadedmetadata', follow);
+    return () => el.removeEventListener('loadedmetadata', follow);
+  }, [fileUrl, sync, muted, playElement]);
+
+  const checkFileReady = () => {
+    const el = fileRef.current;
+    if (!el || fileReady || el.readyState < 3 || el.seeking) return;
+    if (liveStream) {
+      const elapsed = sync.isPlaying && sync.at ? (Date.now() - sync.at) / 1000 : 0;
+      const target = (sync.currentTime || 0) + elapsed;
+      if (Math.abs(el.currentTime - target) > 2) {
+        if (!(target >= el.duration)) el.currentTime = target;
+        return;
+      }
+      callbacksRef.current.onFileReady?.(liveId);
+    }
+    setFileReady(true);
+  };
+
+  const isLoading = showLive ? !livePlaying : !fileReady;
+
+  return (
+    <>
+      {liveStream && (
+        <video
+          ref={liveRef}
+          autoPlay
+          playsInline
+          muted={muted || !showLive}
+          onPlaying={() => setLivePlaying(true)}
+          style={style}
+          className={`${className} ${showLive ? '' : '!hidden'}`}
+        />
+      )}
+      {fileUrl && (
+        <video
+          ref={fileRef}
+          key={fileUrl}
+          src={fileUrl}
+          preload="auto"
+          playsInline
+          muted={muted || showLive}
+          onCanPlay={checkFileReady}
+          onTimeUpdate={checkFileReady}
+          onSeeked={checkFileReady}
+          style={style}
+          className={`${className} ${showLive ? '!hidden' : ''}`}
+        />
+      )}
+      {isLoading && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+          <Loader2 className="w-8 h-8 animate-spin text-blue-400" />
+        </div>
+      )}
+    </>
+  );
+}
+
+function RemoteCamera({ stream, userKey, isLarge, setWatchQuality, className }) {
+  const videoRef = useRef(null);
+  const [isVisible, setIsVisible] = useState(true);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    video.srcObject = stream;
+    video.play().catch(() => {});
+  }, [stream]);
+
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => setIsVisible(entry.isIntersecting));
+    observer.observe(videoRef.current);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    setWatchQuality(userKey, !isVisible ? 'off' : isLarge ? 'high' : 'low');
+  }, [stream, userKey, isVisible, isLarge, setWatchQuality]);
+
+  return <video ref={videoRef} autoPlay playsInline muted className={className} />;
+}
+
+const RECORDING_TYPES = [
+  // MP4 first: its picture and sound open in every normal player
+  'video/mp4;codecs=avc1.640028,mp4a.40.2',
+  'video/mp4;codecs=avc1.42E01F,mp4a.40.2',
+  'video/webm;codecs=vp8,opus',
+  'video/webm',
+];
+
+// Continuous picture of the teaching area (cameras, video, images, documents), cut out of the tab
+async function createStageRecordingPicture(videoTrack, getStage) {
+  const source = document.createElement('video');
+  source.muted = true;
+  source.playsInline = true;
+  source.srcObject = new MediaStream([videoTrack]);
+  await source.play();
+  for (let i = 0; i < 50 && !source.videoWidth; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  if (!source.videoWidth) {
+    throw new Error('لم تصل صورة من المتصفح. حاول بدء التسجيل مرة أخرى.');
+  }
+
+  const getArea = () => {
+    const rect = getStage()?.getBoundingClientRect();
+    if (!rect) return null;
+    const scaleX = source.videoWidth / window.innerWidth;
+    const scaleY = source.videoHeight / window.innerHeight;
+    const left = Math.max(0, rect.left);
+    const top = Math.max(0, rect.top);
+    const width = Math.min(window.innerWidth, rect.right) - left;
+    const height = Math.min(window.innerHeight, rect.bottom) - top;
+    if (width < 2 || height < 2) return null;
+    return { x: left * scaleX, y: top * scaleY, width: width * scaleX, height: height * scaleY };
+  };
+
+  const first = getArea() || { width: 1280, height: 720 };
+  const shrink = Math.min(1, 1920 / first.width, 1080 / first.height);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(2, Math.round((first.width * shrink) / 2) * 2);
+  canvas.height = Math.max(2, Math.round((first.height * shrink) / 2) * 2);
+  const context = canvas.getContext('2d', { alpha: false });
+
+  const draw = () => {
+    const area = getArea();
+    if (!area || source.readyState < 2) return;
+    const fit = Math.min(canvas.width / area.width, canvas.height / area.height);
+    const width = area.width * fit;
+    const height = area.height * fit;
+    context.fillStyle = '#16181c';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(
+      source,
+      area.x, area.y, area.width, area.height,
+      (canvas.width - width) / 2, (canvas.height - height) / 2, width, height
+    );
+  };
+  draw();
+  // Redrawn all the time, so still slides and images are recorded too
+  const timer = setInterval(draw, 40);
+  const [track] = canvas.captureStream(25).getVideoTracks();
+  return {
+    track,
+    stop: () => {
+      clearInterval(timer);
+      track.stop();
+      source.srcObject = null;
+    },
+  };
 }
 
 function VoiceStatus({ getVoiceStats }) {
@@ -596,6 +1067,141 @@ function VoiceStatus({ getVoiceStats }) {
   );
 }
 
+// ===== PowerPoint slides: drawn in the browser, one slide at a time =====
+function PowerPointStage({ loadBuffer, sourceKey, fileUrl, page, zoomScale, onTotalPages }) {
+  const boxRef = useRef(null);
+  const slideHostRef = useRef(null);
+  const viewerRef = useRef(null);
+  const loadBufferRef = useRef(loadBuffer);
+  const onTotalPagesRef = useRef(onTotalPages);
+  const [boxSize, setBoxSize] = useState({ width: 0, height: 0 });
+  const [deck, setDeck] = useState(null);
+  const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    loadBufferRef.current = loadBuffer;
+    onTotalPagesRef.current = onTotalPages;
+  });
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return undefined;
+    const observer = new ResizeObserver(() => {
+      setBoxSize({ width: box.offsetWidth, height: box.offsetHeight });
+    });
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let viewer = null;
+    setDeck(null);
+    setErrorMessage('');
+
+    const loadDeck = async () => {
+      try {
+        const buffer = await loadBufferRef.current();
+        const head = new Uint8Array(buffer.slice(0, 2));
+        if (head[0] !== 0x50 || head[1] !== 0x4b) {
+          throw new Error('هذا الملف بصيغة PowerPoint قديمة (ppt). احفظه بصيغة PPTX أو PDF ثم ارفعه من جديد.');
+        }
+        const { PptxViewer, parseZip, buildPresentation, RECOMMENDED_ZIP_LIMITS } = await import(
+          '@aiden0z/pptx-renderer'
+        );
+        const presentation = buildPresentation(await parseZip(buffer, RECOMMENDED_ZIP_LIMITS));
+        if (cancelled || !slideHostRef.current) return;
+
+        // Shadow root keeps the site's CSS from changing the slide design
+        const host = slideHostRef.current;
+        const root = host.shadowRoot || host.attachShadow({ mode: 'open' });
+        const mount = document.createElement('div');
+        mount.style.width = '100%';
+        root.replaceChildren(mount);
+        viewer = new PptxViewer(mount, { fitMode: 'contain', pdfjs: false, externalMedia: 'block' });
+        viewer.load(presentation);
+        viewerRef.current = viewer;
+        onTotalPagesRef.current?.(viewer.slideCount);
+        setDeck({
+          count: viewer.slideCount,
+          ratio: viewer.slideWidth / viewer.slideHeight || 16 / 9,
+        });
+      } catch (err) {
+        console.warn('[powerpoint]', err);
+        if (!cancelled) {
+          setErrorMessage(
+            /[\u0600-\u06FF]/.test(err?.message || '') ? err.message : 'تعذر عرض ملف PowerPoint.'
+          );
+        }
+      }
+    };
+
+    loadDeck();
+    return () => {
+      cancelled = true;
+      viewerRef.current = null;
+      viewer?.destroy();
+    };
+  }, [sourceKey]);
+
+  // The whole slide fits inside the stage; scrolling exists only when zoomed past 100%
+  const slideWidth = deck
+    ? Math.floor(Math.min(boxSize.width, boxSize.height * deck.ratio) * zoomScale)
+    : 0;
+
+  useEffect(() => {
+    if (!deck || slideWidth <= 0) return undefined;
+    const index = Math.min(deck.count, Math.max(1, Number(page) || 1)) - 1;
+    // Redrawn when the page or the available size changes
+    const timer = setTimeout(() => {
+      viewerRef.current
+        ?.renderSlide(index)
+        .catch((err) => console.warn('[powerpoint]', err));
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [deck, slideWidth, page]);
+
+  return (
+    <div
+      ref={boxRef}
+      dir="ltr"
+      className={`relative w-full h-full bg-[#060a14] flex ${zoomScale > 1 ? 'overflow-auto' : 'overflow-hidden'}`}
+    >
+      <div
+        ref={slideHostRef}
+        className="m-auto shrink-0 bg-white"
+        style={{ width: slideWidth, height: deck ? Math.floor(slideWidth / deck.ratio) : 0, overflow: 'hidden' }}
+      />
+      {!deck && (
+        <div dir="rtl" className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-4 text-center text-xs font-bold text-slate-200">
+          {errorMessage ? (
+            <>
+              <FileText className="w-8 h-8 text-blue-400" />
+              <p>{errorMessage}</p>
+              {fileUrl && !fileUrl.startsWith('blob:') && (
+                <a
+                  href={fileUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>فتح الملف</span>
+                </a>
+              )}
+            </>
+          ) : (
+            <>
+              <Loader2 className="w-6 h-6 animate-spin text-blue-400" />
+              <span>جاري عرض شرائح PowerPoint...</span>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DocumentStageViewer({
   activeDocument,
   displayedPage,
@@ -608,6 +1214,10 @@ function DocumentStageViewer({
   onPageChange,
   onPublishStageFrame,
   remoteStageFrame,
+  liveStage,
+  isVideoPresenter,
+  onStageTracks,
+  onStageFileReady,
 }) {
   // Session id from the page URL, used to load files through the backend
   const { id: sessionId } = useParams();
@@ -619,6 +1229,8 @@ function DocumentStageViewer({
   );
   const fileUrl = resolveMediaUrl(activeDocument?.file_url || '');
   const localArrayBuffer = activeDocument?.localArrayBuffer || null;
+  // The trainer keeps playing the file from their own device, so it never reloads
+  const hostVideoUrl = activeDocument?.local_url || fileUrl;
   const zoomScale = (Number(activeDocument?.zoom) || 100) / 100;
   // Files fill the stage width at 100% zoom; anything taller scrolls
   const mediaStyle = { width: `${zoomScale * 100}%`, maxWidth: 'none' };
@@ -639,6 +1251,8 @@ function DocumentStageViewer({
   const wordContainerRef = useRef(null);
   const excelContainerRef = useRef(null);
   const stageVideoRef = useRef(null);
+  const autoMutedRef = useRef(null);
+  const studentAutoMutedRef = useRef(false);
 
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfCanvasReady, setPdfCanvasReady] = useState(false);
@@ -695,8 +1309,7 @@ function DocumentStageViewer({
     setWordHtml('');
     setSheetsData([]);
     setActiveSheetIdx(0);
-    onHostPlayingChange?.(true);
-  }, [fileUrl, docType, localArrayBuffer, onHostPlayingChange]);
+  }, [fileUrl, docType, localArrayBuffer]);
 
   useEffect(() => {
     if (docType !== 'pdf') {
@@ -719,19 +1332,88 @@ function DocumentStageViewer({
   }, [docType, sheetsData.length, displayedPage]);
 
   useEffect(() => {
-    if (docType !== 'video' || !stageVideoRef.current || canControlStage || !videoSyncState) return;
     const el = stageVideoRef.current;
-    if (typeof videoSyncState.currentTime === 'number' && Math.abs(el.currentTime - videoSyncState.currentTime) > 1.25) {
-      el.currentTime = videoSyncState.currentTime;
+    if (docType !== 'video' || !isVideoPresenter || !el) return;
+    if (!hostPlaying) {
+      el.pause();
+      return;
     }
-    if (videoSyncState.isPlaying === false) {
-      el.pause?.();
-      onHostPlayingChange?.(false);
-    } else if (videoSyncState.isPlaying === true) {
-      el.play?.().catch(() => {});
-      onHostPlayingChange?.(true);
-    }
-  }, [docType, canControlStage, videoSyncState, onHostPlayingChange]);
+    el.play().catch((err) => {
+      if (err?.name !== 'NotAllowedError') return;
+      // The browser blocked sound: start silently, sound returns on the first click
+      el.muted = true;
+      autoMutedRef.current = el;
+      el.play().catch(() => {});
+    });
+  }, [docType, isVideoPresenter, hostPlaying, hostVideoUrl]);
+
+  // Sound returns by itself on the first click anywhere after a silent autoplay
+  useEffect(() => {
+    const restoreSound = () => {
+      if (autoMutedRef.current) autoMutedRef.current.muted = false;
+      autoMutedRef.current = null;
+      if (studentAutoMutedRef.current) {
+        studentAutoMutedRef.current = false;
+        setStudentMuted(false);
+      }
+    };
+    window.addEventListener('click', restoreSound);
+    window.addEventListener('keydown', restoreSound);
+    return () => {
+      window.removeEventListener('click', restoreSound);
+      window.removeEventListener('keydown', restoreSound);
+    };
+  }, []);
+
+  // Send the trainer's video live to the room as soon as it plays
+  useEffect(() => {
+    const el = stageVideoRef.current;
+    if (docType !== 'video' || !isVideoPresenter || !hostVideoUrl.startsWith('blob:')) return undefined;
+    if (!el?.captureStream) return undefined;
+    let stream = null;
+    const publish = () => {
+      const pick = (tracks) => tracks.find((track) => track.readyState === 'live') || null;
+      onStageTracks?.({
+        id: hostVideoUrl,
+        audio: pick(stream.getAudioTracks()),
+        video: pick(stream.getVideoTracks()),
+      });
+    };
+    const onPlaying = () => {
+      try {
+        if (!stream) {
+          stream = el.captureStream();
+          stream.addEventListener('addtrack', publish);
+        }
+        publish();
+      } catch (err) {
+        console.warn('[stage]', err?.message);
+      }
+    };
+    el.addEventListener('playing', onPlaying);
+    if (!el.paused && el.readyState >= 3) onPlaying();
+    return () => {
+      el.removeEventListener('playing', onPlaying);
+      stream?.removeEventListener('addtrack', publish);
+      stream?.getTracks().forEach((track) => track.stop());
+      onStageTracks?.(null);
+    };
+  }, [docType, isVideoPresenter, hostVideoUrl, onStageTracks]);
+
+  // Keep every student, including late ones, at the same moment of the video
+  const emitVideoStateRef = useRef(onEmitVideoState);
+  useEffect(() => {
+    emitVideoStateRef.current = onEmitVideoState;
+  });
+  useEffect(() => {
+    if (docType !== 'video' || !isVideoPresenter) return undefined;
+    const timer = setInterval(() => {
+      const el = stageVideoRef.current;
+      if (!el || el.seeking) return;
+      emitVideoStateRef.current?.({ isPlaying: !el.paused, currentTime: el.currentTime || 0 });
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [docType, isVideoPresenter]);
 
   useEffect(() => {
     if (!canRenderDirectly || docType !== 'pdf') return;
@@ -1012,6 +1694,54 @@ function DocumentStageViewer({
     onPublishStageFrame,
   ]);
 
+  if (docType === 'powerpoint' && canRenderDirectly) {
+    return (
+      <PowerPointStage
+        loadBuffer={fetchDirectBuffer}
+        sourceKey={localArrayBuffer || fileUrl}
+        fileUrl={fileUrl}
+        page={displayedPage}
+        zoomScale={zoomScale}
+        onTotalPages={onTotalPagesDetected}
+      />
+    );
+  }
+
+  if (docType === 'video' && !isVideoPresenter) {
+    return (
+      <div className={fitBoxClass}>
+        <StudentStageVideo
+          fileUrl={hasDirectFileUrl ? fileUrl : ''}
+          liveStage={liveStage}
+          sync={videoSyncState}
+          muted={studentMuted}
+          onNeedMute={() => {
+              studentAutoMutedRef.current = true;
+              setStudentMuted(true);
+            }}
+          onFileReady={onStageFileReady}
+          style={fitStyle}
+          className={`${fitMediaClass} bg-black`}
+        />
+        <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10 w-max flex items-center gap-2 bg-slate-900/90 border border-slate-700 rounded-full px-3.5 py-1 text-[11px] text-slate-200">
+          <span className={`w-2 h-2 rounded-full ${hostPlaying ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+          <span>{hostPlaying ? 'الفيديو قيد التشغيل' : 'الفيديو متوقف مؤقتاً بواسطة المضيف'}</span>
+          <button
+            type="button"
+            onClick={() => {
+                studentAutoMutedRef.current = false;
+                setStudentMuted((prev) => !prev);
+              }}
+            className="mr-1 px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-white inline-flex items-center gap-1 cursor-pointer"
+          >
+            {studentMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
+            <span>{studentMuted ? 'تشغيل الصوت' : 'كتم الصوت'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!canControlStage) {
     if (docType === 'image' && hasDirectFileUrl) {
       return (
@@ -1022,36 +1752,6 @@ function DocumentStageViewer({
             style={fitStyle}
             className={fitMediaClass}
           />
-        </div>
-      );
-    }
-
-    if (docType === 'video' && hasDirectFileUrl) {
-      return (
-        <div className={fitBoxClass}>
-          <video
-            ref={stageVideoRef}
-            key={fileUrl}
-            src={fileUrl}
-            controls={false}
-            muted={studentMuted}
-            autoPlay
-            playsInline
-            style={fitStyle}
-            className={`${fitMediaClass} bg-black`}
-          />
-          <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-10 w-max flex items-center gap-2 bg-slate-900/90 border border-slate-700 rounded-full px-3.5 py-1 text-[11px] text-slate-200">
-            <span className={`w-2 h-2 rounded-full ${hostPlaying ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-            <span>{hostPlaying ? 'الفيديو قيد التشغيل' : 'الفيديو متوقف مؤقتاً بواسطة المضيف'}</span>
-            <button
-              type="button"
-              onClick={() => setStudentMuted((prev) => !prev)}
-              className="mr-1 px-2 py-0.5 rounded-full bg-slate-800 hover:bg-slate-700 text-white inline-flex items-center gap-1 cursor-pointer"
-            >
-              {studentMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
-              <span>{studentMuted ? 'تشغيل الصوت' : 'كتم الصوت'}</span>
-            </button>
-          </div>
         </div>
       );
     }
@@ -1225,10 +1925,9 @@ function DocumentStageViewer({
       <div className={fitBoxClass}>
         <video
           ref={stageVideoRef}
-          key={fileUrl}
-          src={fileUrl}
+          key={hostVideoUrl}
+          src={hostVideoUrl}
           controls
-          autoPlay
           playsInline
           onPlay={() => {
             onHostPlayingChange?.(true);
@@ -1452,6 +2151,8 @@ export default function Classroom() {
   const [isHandRaised, setIsHandRaised] = useState(false);
   const [raisedHandsMap, setRaisedHandsMap] = useState({});
   const [spotlightMode, setSpotlightMode] = useState(false);
+  const [expandedCamKey, setExpandedCamKey] = useState('');
+  const [showAllStudents, setShowAllStudents] = useState(false);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const stageContainerRef = useRef(null);
@@ -1461,7 +2162,15 @@ export default function Classroom() {
   const latestStageFrameRef = useRef(null);
   const lastLocalDocOpenRef = useRef(0);
   const [hostPlaying, setHostPlaying] = useState(true);
-  const [videoSyncState, setVideoSyncState] = useState({ isPlaying: true, currentTime: 0 });
+  const [videoSyncState, setVideoSyncState] = useState({ isPlaying: true, currentTime: 0, at: 0 });
+  // Only the person who opened the video controls it
+  const isVideoPresenter =
+    canControlStage &&
+    Boolean(activeDocument?.local_url || activeDocument?.presenter_name === currentUser.name);
+  const isVideoPresenterRef = useRef(false);
+  useEffect(() => {
+    isVideoPresenterRef.current = isVideoPresenter;
+  }, [isVideoPresenter]);
 
   useEffect(() => {
     activeDocumentRef.current = activeDocument;
@@ -1490,10 +2199,7 @@ export default function Classroom() {
     canControlStageRef.current = canControlStage;
   }, [canControlStage]);
 
-  const [remoteCameraStreams, setRemoteCameraStreams] = useState({});
-  const remoteCamStreamsRef = useRef({});
-  const remoteVideoElementsRef = useRef({});
-  const camPeerConnectionsRef = useRef({});
+  const cameraBusyRef = useRef(false);
 
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [remoteScreenShare, setRemoteScreenShare] = useState(null);
@@ -1537,8 +2243,8 @@ export default function Classroom() {
   const [uploadingFile, setUploadingFile] = useState(false);
 
   const [isRecording, setIsRecording] = useState(false);
-  const mediaRecorderRef = useRef(null);
-  const recordedChunksRef = useRef([]);
+  const recordingRef = useRef(null);
+  const recordingBusyRef = useRef(false);
 
   useEffect(() => {
     isChatOpenRef.current = isChatOpen;
@@ -1617,6 +2323,7 @@ export default function Classroom() {
       presenter_name: docState.presenter_name || 'المدرب',
       file_url: resolvedUrl,
       localArrayBuffer: docState.localArrayBuffer || null,
+      local_url: docState.local_url || '',
       file_name: docState.file_name || 'ملف مشترك',
       file_type: docType,
       page: Math.max(1, Number(docState.page) || 1),
@@ -1626,7 +2333,7 @@ export default function Classroom() {
     };
     setActiveDocument(normalized);
     setHostPlaying(true);
-    setVideoSyncState({ isPlaying: true, currentTime: 0 });
+    setVideoSyncState({ isPlaying: true, currentTime: 0, at: 0 });
   }, []);
 
   const syncDocumentToBackendAndRoom = useCallback(
@@ -1718,6 +2425,7 @@ export default function Classroom() {
         presenter_name: currentUser.name || 'المدرب',
         file_url: resolvedUrl,
         localArrayBuffer: fileItem.arrayBuffer || null,
+        local_url: resolvedUrl.startsWith('blob:') ? resolvedUrl : '',
         file_name: fileItem.name || 'ملف مشترك',
         file_type: docType,
         page: 1,
@@ -1789,101 +2497,10 @@ export default function Classroom() {
     toast({ title: 'تم إغلاق عرض الملف' });
   }, [activeDocument, syncDocumentToBackendAndRoom]);
 
-  const setRemoteVideoElementRef = useCallback((userKey, el) => {
-    if (!userKey) return;
-    if (el) {
-      remoteVideoElementsRef.current[userKey] = el;
-      const stream = remoteCamStreamsRef.current[userKey];
-      if (stream && el.srcObject !== stream) {
-        el.srcObject = stream;
-        el.play?.().catch(() => {});
-      }
-    } else {
-      delete remoteVideoElementsRef.current[userKey];
-    }
+  // A reopened camera always starts small again
+  const shrinkCamera = useCallback((userKey) => {
+    setExpandedCamKey((prev) => (prev === userKey ? '' : prev));
   }, []);
-
-  const removeRemoteCameraStream = useCallback((userKey) => {
-    if (!userKey) return;
-    Object.keys(camPeerConnectionsRef.current).forEach((peerKey) => {
-      if (peerKey.endsWith(`:${userKey}`)) {
-        try {
-          camPeerConnectionsRef.current[peerKey].close();
-        } catch {
-          // Ignore
-        }
-        delete camPeerConnectionsRef.current[peerKey];
-      }
-    });
-    const existing = remoteCamStreamsRef.current[userKey];
-    if (existing) {
-      existing.getTracks().forEach((t) => t.stop());
-      delete remoteCamStreamsRef.current[userKey];
-    }
-    if (remoteVideoElementsRef.current[userKey]) {
-      remoteVideoElementsRef.current[userKey].srcObject = null;
-    }
-    setRemoteCameraStreams((prev) => {
-      const next = { ...prev };
-      delete next[userKey];
-      return next;
-    });
-  }, []);
-
-  const cleanupAllCameraConnections = useCallback(() => {
-    Object.keys(camPeerConnectionsRef.current).forEach((key) => {
-      try {
-        camPeerConnectionsRef.current[key].close();
-      } catch {
-        // Ignore
-      }
-    });
-    camPeerConnectionsRef.current = {};
-    Object.keys(remoteCamStreamsRef.current).forEach((key) => {
-      remoteCamStreamsRef.current[key].getTracks().forEach((t) => t.stop());
-    });
-    remoteCamStreamsRef.current = {};
-    setRemoteCameraStreams({});
-  }, []);
-
-  const sendLocalCameraOfferToPeer = useCallback(
-    async (targetSocketId, targetUserKey) => {
-      const stream = mediaStreamRef.current;
-      const videoTrack = stream?.getVideoTracks()?.[0];
-      if (!videoTrack || !socketRef.current || !targetSocketId) return;
-      const peerKey = `${targetSocketId}:${targetUserKey || ''}`;
-      if (camPeerConnectionsRef.current[peerKey]) {
-        camPeerConnectionsRef.current[peerKey].close();
-      }
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      camPeerConnectionsRef.current[peerKey] = pc;
-      stream.getTracks().forEach((track) => {
-        pc.addTrack(track, stream);
-      });
-      await tuneSenderBitrate(pc, 2500000);
-      pc.onicecandidate = (event) => {
-        if (event.candidate && socketRef.current) {
-          socketRef.current.emit('session:cam-ice', {
-            sessionId: id,
-            targetSocketId,
-            sender_user_key: selfUserKey,
-            candidate: event.candidate,
-          });
-        }
-      };
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      socketRef.current.emit('session:cam-offer', {
-        sessionId: id,
-        targetSocketId,
-        sender_user_key: selfUserKey,
-        sender_user_id: currentUser._id,
-        sender_name: currentUser.name,
-        sdp: pc.localDescription,
-      });
-    },
-    [id, currentUser._id, currentUser.name, selfUserKey]
-  );
 
   const cleanupPeerConnections = useCallback(() => {
     Object.values(peerConnectionsRef.current).forEach((pc) => {
@@ -2052,8 +2669,7 @@ export default function Classroom() {
     setUnreadCount(0);
     setIncomingToastMsg(null);
     cleanupPeerConnections();
-    cleanupAllCameraConnections();
-  }, [id, cleanupPeerConnections, cleanupAllCameraConnections]);
+  }, [id, cleanupPeerConnections]);
 
   useEffect(() => {
     if (!isAuthorized || !id) return;
@@ -2080,11 +2696,6 @@ export default function Classroom() {
         role: userRole,
         is_camera_on: isVideoOnRef.current,
         is_mic_on: isAudioOnRef.current,
-      });
-      socket.emit('session:request-cam-stream', {
-        sessionId: id,
-        viewer_key: selfUserKey,
-        viewer_id: currentUser._id,
       });
       socket.emit('session:request-document-state', {
         sessionId: id,
@@ -2232,6 +2843,14 @@ export default function Classroom() {
         latestStageFrameRef.current = null;
         return;
       }
+      // A newly opened video starts playing by default
+      if (
+        !isVideoPresenterRef.current &&
+        docState.file_name !== activeDocumentRef.current?.file_name
+      ) {
+        setHostPlaying(true);
+        setVideoSyncState({ isPlaying: true, currentTime: 0, at: Date.now() });
+      }
       setActiveDocument((prev) => {
         const incomingUrl = resolveMediaUrl(docState.file_url || prev?.file_url || '');
         const keepLocalBuffer =
@@ -2242,6 +2861,7 @@ export default function Classroom() {
           presenter_name: docState.presenter_name || prev?.presenter_name || 'المدرب',
           file_url: incomingUrl,
           localArrayBuffer: keepLocalBuffer ? prev.localArrayBuffer : null,
+          local_url: prev?.local_url && prev.file_name === docState.file_name ? prev.local_url : '',
           file_name: docState.file_name || prev?.file_name || 'ملف مشترك',
           file_type: inferDocType(
             docState.file_name || prev?.file_name,
@@ -2257,11 +2877,12 @@ export default function Classroom() {
     });
 
     socket.on('session:video-state', (payload) => {
-      if (!payload) return;
+      if (!payload || isVideoPresenterRef.current) return;
       if (typeof payload.isPlaying === 'boolean') {
         setHostPlaying(payload.isPlaying);
       }
       setVideoSyncState({
+        at: Date.now(),
         isPlaying: payload.isPlaying !== undefined ? Boolean(payload.isPlaying) : true,
         currentTime: typeof payload.currentTime === 'number' ? payload.currentTime : 0,
       });
@@ -2274,87 +2895,6 @@ export default function Classroom() {
         ...prev,
         [key]: Boolean(payload.raised),
       }));
-    });
-
-    socket.on('session:request-cam-stream', ({ viewerSocketId, viewer_key } = {}) => {
-      if (isVideoOnRef.current && mediaStreamRef.current?.getVideoTracks()?.length && viewerSocketId) {
-        sendLocalCameraOfferToPeer(viewerSocketId, viewer_key);
-      }
-    });
-
-    socket.on('session:cam-offer', async ({ fromSocketId, sender_user_key, sender_user_id, sdp } = {}) => {
-      if (!fromSocketId || !sdp) return;
-      const remoteKey = String(sender_user_key || sender_user_id || fromSocketId);
-      if (remoteKey === selfUserKey) return;
-      const peerKey = `${fromSocketId}:${remoteKey}`;
-      if (camPeerConnectionsRef.current[peerKey]) {
-        camPeerConnectionsRef.current[peerKey].close();
-      }
-      const pc = new RTCPeerConnection(RTC_CONFIG);
-      camPeerConnectionsRef.current[peerKey] = pc;
-      const inboundStream = new MediaStream();
-      remoteCamStreamsRef.current[remoteKey] = inboundStream;
-      setRemoteCameraStreams((prev) => ({ ...prev, [remoteKey]: inboundStream }));
-      const vidEl = remoteVideoElementsRef.current[remoteKey];
-      if (vidEl) {
-        vidEl.srcObject = inboundStream;
-      }
-      pc.ontrack = (event) => {
-        event.streams[0]?.getTracks().forEach((track) => {
-          if (!inboundStream.getTracks().includes(track)) {
-            inboundStream.addTrack(track);
-          }
-        });
-        if (event.track && !inboundStream.getTracks().includes(event.track)) {
-          inboundStream.addTrack(event.track);
-        }
-        const el = remoteVideoElementsRef.current[remoteKey];
-        if (el) {
-          el.srcObject = inboundStream;
-          el.play?.().catch(() => {});
-        }
-      };
-      pc.onicecandidate = (event) => {
-        if (event.candidate && socketRef.current) {
-          socketRef.current.emit('session:cam-ice', {
-            sessionId: id,
-            targetSocketId: fromSocketId,
-            sender_user_key: selfUserKey,
-            candidate: event.candidate,
-          });
-        }
-      };
-      await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      socket.emit('session:cam-answer', {
-        sessionId: id,
-        targetSocketId: fromSocketId,
-        sender_user_key: selfUserKey,
-        sdp: pc.localDescription,
-      });
-    });
-
-    socket.on('session:cam-answer', async ({ fromSocketId, sender_user_key, sdp } = {}) => {
-      if (!fromSocketId || !sdp) return;
-      const peerKey = `${fromSocketId}:${sender_user_key || ''}`;
-      const pc = camPeerConnectionsRef.current[peerKey] || Object.entries(camPeerConnectionsRef.current).find(([k]) => k.startsWith(`${fromSocketId}:`))?.[1];
-      if (pc) {
-        await pc.setRemoteDescription(new RTCSessionDescription(sdp));
-      }
-    });
-
-    socket.on('session:cam-ice', async ({ fromSocketId, sender_user_key, candidate } = {}) => {
-      if (!fromSocketId || !candidate) return;
-      const peerKey = `${fromSocketId}:${sender_user_key || ''}`;
-      const pc = camPeerConnectionsRef.current[peerKey] || Object.entries(camPeerConnectionsRef.current).find(([k]) => k.startsWith(`${fromSocketId}:`))?.[1];
-      if (pc) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(candidate));
-        } catch {
-          // Ignore early candidate error
-        }
-      }
     });
 
     socket.on('session:screen-share', (payload) => {
@@ -2482,7 +3022,7 @@ export default function Classroom() {
       }
       const key = String(payload?.user_key || payload?.user_id || '');
       if (key) {
-        removeRemoteCameraStream(key);
+        shrinkCamera(key);
         setParticipantsMedia((prev) => {
           const next = { ...prev };
           delete next[key];
@@ -2505,16 +3045,7 @@ export default function Classroom() {
           is_mic_on: payload.is_mic_on !== undefined ? Boolean(payload.is_mic_on) : true,
         },
       }));
-      if (!camOpen && key !== selfUserKey) {
-        removeRemoteCameraStream(key);
-      } else if (camOpen && key !== selfUserKey && payload.socketId) {
-        socket.emit('session:request-cam-stream', {
-          sessionId: id,
-          targetSocketId: payload.socketId,
-          viewer_key: selfUserKey,
-          viewer_id: currentUser._id,
-        });
-      }
+      if (!camOpen) shrinkCamera(key);
     });
 
     socket.on('session:settings-updated', (payload) => {
@@ -2530,7 +3061,6 @@ export default function Classroom() {
 
     return () => {
       cleanupPeerConnections();
-      cleanupAllCameraConnections();
       socket.disconnect();
       socketRef.current = null;
       setRoomSocket(null);
@@ -2544,11 +3074,9 @@ export default function Classroom() {
     userRole,
     applyTimerState,
     cleanupPeerConnections,
-    cleanupAllCameraConnections,
     createHostOfferForViewer,
     showIncomingMessagePreview,
-    sendLocalCameraOfferToPeer,
-    removeRemoteCameraStream,
+    shrinkCamera,
   ]);
 
   useEffect(() => {
@@ -2617,67 +3145,158 @@ export default function Classroom() {
     }
   }, [isVideoOn, isScreenSharing, remoteScreenShare, activeDocument]);
 
-  const toggleVideo = async () => {
-    const nextState = !isVideoOn;
-    if (nextState) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: CLEAR_VIDEO_CONSTRAINTS,
-          audio: false
-        });
-        if (mediaStreamRef.current) {
-          mediaStreamRef.current.getVideoTracks().forEach(track => track.stop());
-        }
-        mediaStreamRef.current = stream;
-        setIsVideoOn(true);
-        emitMediaState(true, isAudioOn);
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
-        }
-        if (socketRef.current) {
-          socketRef.current.emit('session:cam-ready', {
-            sessionId: id,
-            sender_user_key: selfUserKey,
-            sender_user_id: currentUser._id,
-            sender_name: currentUser.name,
-          });
-        }
-      } catch {
-        toast({ title: 'تعذر تشغيل الكاميرا', description: 'يرجى السماح بالوصول للكاميرا.', variant: 'destructive' });
-      }
-    } else {
-      if (mediaStreamRef.current) {
-        mediaStreamRef.current.getVideoTracks().forEach(track => track.stop());
-        mediaStreamRef.current = null;
-      }
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = null;
-      }
-      Object.keys(camPeerConnectionsRef.current).forEach((k) => {
-        try {
-          camPeerConnectionsRef.current[k].close();
-        } catch {
-          // Ignore
-        }
-        delete camPeerConnectionsRef.current[k];
+  const {
+    startMic,
+    stopMic,
+    soundBlocked,
+    enableSound,
+    voiceError,
+    getVoiceStats,
+    cameraStreams,
+    setCameraTrack,
+    setWatchQuality,
+    liveStage,
+    setStageTracks,
+    finishLiveStage,
+    sendStageClock,
+    getMicTrack,
+  } = useRoomVoice(roomSocket, id, {
+    self: {
+      user_key: selfUserKey,
+      user_id: currentUser._id,
+      user_name: currentUser.name,
+      role: userRole,
+    },
+    onMicLost: () => {
+      setIsAudioOn(false);
+      emitMediaState(isVideoOnRef.current, false);
+    },
+    onStageClock: (clock) => {
+      if (isVideoPresenterRef.current) return;
+      setHostPlaying(Boolean(clock.isPlaying));
+      setVideoSyncState({
+        at: Date.now(),
+        isPlaying: Boolean(clock.isPlaying),
+        currentTime: Number(clock.currentTime) || 0,
       });
-      setIsVideoOn(false);
-      emitMediaState(false, isAudioOn);
+    },
+    onPeerState: (state, hasLeft = false) => {
+      const key = String(state?.user_key || '');
+      if (!key || key === selfUserKey) return;
+      if (!state.is_camera_on) shrinkCamera(key);
+      setParticipantsMedia((prev) => {
+        // Someone already removed from the list must not come back
+        if (hasLeft && !prev[key]) return prev;
+        return {
+          ...prev,
+          [key]: {
+            user_id: state.user_id,
+            user_name: state.user_name || prev[key]?.user_name || 'مشارك',
+            role: state.role || prev[key]?.role || 'student',
+            is_camera_on: Boolean(state.is_camera_on),
+            is_mic_on: Boolean(state.is_mic_on),
+          },
+        };
+      });
+    },
+  });
+
+  const closeCamera = () => {
+    const stream = mediaStreamRef.current;
+    mediaStreamRef.current = null;
+    stream?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    setCameraTrack(null);
+    setIsVideoOn(false);
+    shrinkCamera(selfUserKey);
+    emitMediaState(false, isAudioOnRef.current);
+  };
+
+  const toggleVideo = async () => {
+    if (cameraBusyRef.current) return;
+    if (isVideoOn) {
+      closeCamera();
+      return;
+    }
+    cameraBusyRef.current = true;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('الكاميرا تعمل فقط عبر رابط آمن (https) أو localhost');
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: CLEAR_VIDEO_CONSTRAINTS,
+        audio: false,
+      });
+      if (!socketRef.current) {
+        // Left the room while the browser was asking for permission
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const [track] = stream.getVideoTracks();
+      track.onended = closeCamera;
+      mediaStreamRef.current = stream;
+      setCameraTrack(track);
+      setIsVideoOn(true);
+      emitMediaState(true, isAudioOnRef.current);
+    } catch (err) {
+      toast({
+        title: 'تعذر تشغيل الكاميرا',
+        description:
+          err?.name === 'NotAllowedError'
+            ? 'يرجى السماح بالوصول إلى الكاميرا من إعدادات المتصفح.'
+            : err?.name === 'NotFoundError'
+            ? 'لم يتم العثور على كاميرا في جهازك.'
+            : err?.name === 'NotReadableError'
+            ? 'الكاميرا مستخدمة في برنامج آخر. أغلقه ثم حاول مرة أخرى.'
+            : err?.message,
+        variant: 'destructive',
+      });
+    } finally {
+      cameraBusyRef.current = false;
     }
   };
 
-  const { startMic, stopMic, soundBlocked, enableSound, voiceError, getVoiceStats } = useRoomVoice(
-    roomSocket,
-    id,
-    () => {
-      setIsAudioOn(false);
-      emitMediaState(isVideoOnRef.current, false);
-    }
+  // Leave the all-students view when the last student camera closes
+  const hasStudentCamera = Object.values(participantsMedia).some(
+    (p) => p.is_camera_on && p.role !== 'admin' && p.role !== 'trainer'
+  );
+  useEffect(() => {
+    if (!hasStudentCamera) setShowAllStudents(false);
+  }, [hasStudentCamera]);
+
+  // Release the camera when leaving the room
+  useEffect(
+    () => () => {
+      mediaStreamRef.current?.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
+      mediaStreamRef.current = null;
+      setCameraTrack(null);
+      setIsVideoOn(false);
+    },
+    [id, setCameraTrack]
   );
 
   useEffect(() => {
     setIsAudioOn(false);
   }, [id]);
+
+  // Follow the microphone during recording, and save the video when leaving the room
+  useEffect(() => {
+    connectMicToRecording();
+  }, [isAudioOn]);
+
+  useEffect(
+    () => () => {
+      const recorder = recordingRef.current?.recorder;
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+    },
+    [id]
+  );
 
   useEffect(() => {
     if (voiceError) {
@@ -2880,45 +3499,123 @@ export default function Classroom() {
     }
   };
 
-  const startRecording = async () => {
-    if (!canControlStage) return;
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 30 } },
-        audio: true
-      });
-      recordedChunksRef.current = [];
-      mediaRecorderRef.current = new MediaRecorder(stream, { mimeType: 'video/webm' });
-      mediaRecorderRef.current.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          recordedChunksRef.current.push(event.data);
-        }
-      };
-      mediaRecorderRef.current.onstop = () => {
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.style.display = 'none';
-        a.href = url;
-        a.download = `live-session-${id}-${Date.now()}.webm`;
-        document.body.appendChild(a);
-        a.click();
-        window.URL.revokeObjectURL(url);
-        toast({ title: 'تم حفظ التسجيل', description: 'تم تحميل ملف الفيديو بنجاح على جهازك.' });
-      };
-      mediaRecorderRef.current.start();
-      setIsRecording(true);
-      toast({ title: 'بدء التسجيل', description: 'جاري تسجيل شاشة الحصة الآن على جهازك.' });
-    } catch {
-      toast({ title: 'خطأ في التسجيل', description: 'لم يتم منح إذن تسجيل الشاشة.', variant: 'destructive' });
+  // Adds the trainer's own voice to the recording while the microphone is on
+  const connectMicToRecording = () => {
+    const recording = recordingRef.current;
+    if (!recording) return;
+    recording.micSource?.disconnect();
+    recording.micSource = null;
+    const micTrack = getMicTrack();
+    if (micTrack) {
+      recording.micSource = recording.audioContext.createMediaStreamSource(new MediaStream([micTrack]));
+      recording.micSource.connect(recording.audioOutput);
     }
   };
 
   const stopRecording = () => {
-    if (!canControlStage) return;
-    if (mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setIsRecording(false);
+    const recorder = recordingRef.current?.recorder;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+  };
+
+  const startRecording = async () => {
+    if (!canControlStage || recordingRef.current || recordingBusyRef.current) return;
+    if (!navigator.mediaDevices?.getDisplayMedia || !window.MediaRecorder) {
+      toast({
+        title: 'التسجيل غير مدعوم في هذا المتصفح',
+        description: 'استخدم Google Chrome أو Microsoft Edge على الكمبيوتر لتسجيل منطقة العرض فقط.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    recordingBusyRef.current = true;
+    let stream = null;
+    let picture = null;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 30 }, displaySurface: 'browser' },
+        audio: true,
+        preferCurrentTab: true,
+        selfBrowserSurface: 'include',
+        surfaceSwitching: 'exclude',
+      });
+      const [videoTrack] = stream.getVideoTracks();
+
+      // Save only the teaching area, not the whole screen
+      const surface = videoTrack.getSettings().displaySurface;
+      if (surface && surface !== 'browser') {
+        throw new Error('اختر "علامة التبويب هذه" (This Tab) عند بدء التسجيل حتى يتم تسجيل منطقة العرض فقط.');
+      }
+      picture = await createStageRecordingPicture(videoTrack, () => stageContainerRef.current);
+
+      const audioContext = new AudioContext();
+      await audioContext.resume().catch(() => {});
+      const audioOutput = audioContext.createMediaStreamDestination();
+      // Continuous silence keeps sound and picture in sync when the microphone is off
+      const silence = audioContext.createConstantSource();
+      silence.offset.value = 0;
+      silence.connect(audioOutput);
+      silence.start();
+      if (stream.getAudioTracks().length > 0) {
+        audioContext
+          .createMediaStreamSource(new MediaStream(stream.getAudioTracks()))
+          .connect(audioOutput);
+      }
+
+      const mimeType = RECORDING_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(
+        new MediaStream([picture.track, ...audioOutput.stream.getAudioTracks()]),
+        { mimeType, videoBitsPerSecond: 5000000, audioBitsPerSecond: 128000 }
+      );
+      const chunks = [];
+      const displayStream = stream;
+      const recordedPicture = picture;
+      const isMp4 = Boolean(mimeType?.startsWith('video/mp4'));
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+      recorder.onstop = () => {
+        recordingRef.current = null;
+        recordedPicture.stop();
+        displayStream.getTracks().forEach((track) => track.stop());
+        audioContext.close().catch(() => {});
+        setIsRecording(false);
+        const url = URL.createObjectURL(new Blob(chunks, { type: isMp4 ? 'video/mp4' : 'video/webm' }));
+        const a = document.createElement('a');
+        a.style.display = 'none';
+        a.href = url;
+        a.download = `live-session-${id}-${Date.now()}.${isMp4 ? 'mp4' : 'webm'}`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        toast({ title: 'تم حفظ التسجيل', description: 'تم تحميل ملف الفيديو بنجاح على جهازك.' });
+      };
+      // "Stop sharing" in the browser bar also saves the video
+      videoTrack.addEventListener('ended', stopRecording);
+
+      recordingRef.current = { recorder, audioContext, audioOutput, micSource: null };
+      connectMicToRecording();
+      recorder.start(2000);
+      setIsRecording(true);
+      // Keep the teaching area fully visible while recording
+      setShowHostToolbar(false);
+      setTimeout(() => stageContainerRef.current?.scrollIntoView({ block: 'center' }), 100);
+      toast({
+        title: 'بدء التسجيل',
+        description: 'يتم تسجيل منطقة العرض فقط. اضغط زر الإيقاف الأحمر في الأعلى لحفظ الفيديو.',
+      });
+    } catch (err) {
+      picture?.stop();
+      stream?.getTracks().forEach((track) => track.stop());
+      recordingRef.current = null;
+      toast({
+        title: 'لم يبدأ التسجيل',
+        description:
+          err?.name === 'NotAllowedError' ? 'لم يتم منح إذن التسجيل.' : err?.message,
+        variant: 'destructive',
+      });
+    } finally {
+      recordingBusyRef.current = false;
     }
   };
 
@@ -3007,13 +3704,14 @@ export default function Classroom() {
     const file = e.target.files?.[0];
     if (!file) return;
     const localBlobUrl = URL.createObjectURL(file);
+    const immediateType = inferDocType(file.name, localBlobUrl, file.type);
     let localBuffer = null;
     try {
-      localBuffer = await file.arrayBuffer();
+      // Videos play directly from the file, no need to read them into memory
+      if (immediateType !== 'video') localBuffer = await file.arrayBuffer();
     } catch {
       localBuffer = null;
     }
-    const immediateType = inferDocType(file.name, localBlobUrl, file.type);
     const immediateEntry = {
       name: file.name,
       size: `${(file.size / 1024).toFixed(1)} KB`,
@@ -3041,16 +3739,19 @@ export default function Classroom() {
       const uploadedUrl = resolveMediaUrl(saved.file_url || localBlobUrl);
       const fileName = saved.file_name || file.name;
       const fileType = inferDocType(fileName, uploadedUrl, immediateType);
-      if (openImmediatelyOnStage && canControlStage && uploadedUrl && !uploadedUrl.startsWith('blob:')) {
+      // Skip if another file was opened, or this one was closed, during the upload
+      const isStillShown = activeDocumentRef.current?.local_url === localBlobUrl;
+      if (openImmediatelyOnStage && canControlStage && isStillShown && uploadedUrl && !uploadedUrl.startsWith('blob:')) {
         lastLocalDocOpenRef.current = Date.now();
         const syncedDoc = {
           is_presenting: true,
           presenter_name: currentUser.name || 'المدرب',
           file_url: uploadedUrl,
           localArrayBuffer: localBuffer,
+          local_url: localBlobUrl,
           file_name: fileName,
           file_type: fileType,
-          page: 1,
+          page: activeDocumentRef.current?.page || 1,
           total_pages: activeDocumentRef.current?.total_pages || 1,
           zoom: activeDocumentRef.current?.zoom || 100,
           follow_host: true,
@@ -3094,7 +3795,6 @@ export default function Classroom() {
 
   const handleLeaveRoom = async () => {
     await stopScreenShare(false);
-    cleanupAllCameraConnections();
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getTracks().forEach(track => track.stop());
       mediaStreamRef.current = null;
@@ -3222,8 +3922,12 @@ export default function Classroom() {
   });
 
   const openCameraMembers = participantTiles.filter((tile) => tile.isCameraOn);
+  // Trainer/admin cameras are large on top, student cameras are small at the bottom
+  const hostCameras = openCameraMembers.filter((tile) => tile.isMemberHost);
+  const studentCameras = openCameraMembers.filter((tile) => !tile.isMemberHost);
   const hasActiveScreenShare = Boolean(isScreenSharing || remoteScreenShare?.is_sharing);
   const hasActiveDocument = Boolean(activeDocument?.is_presenting);
+  const hasSharedContent = hasActiveDocument || hasActiveScreenShare;
   const displayedPage = Math.max(1, Number(activeDocument?.page) || 1);
   const totalPagesCount = Math.max(1, Number(activeDocument?.total_pages) || 1);
 
@@ -3270,14 +3974,11 @@ export default function Classroom() {
                 صفحة {displayedPage} / {totalPagesCount}
               </span>
             )}
-            {canControlStage && docType === 'video' && (
+            {isVideoPresenter && docType === 'video' && (
               <button
                 type="button"
                 onClick={() => {
-                  const nextPlaying = !hostPlaying;
-                  setHostPlaying(nextPlaying);
-                  setVideoSyncState((prev) => ({ ...prev, isPlaying: nextPlaying }));
-                  emitVideoStateToRoom({ isPlaying: nextPlaying });
+                  setHostPlaying((prev) => !prev);
                 }}
                 className="h-7 px-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 text-[11px] font-bold cursor-pointer"
               >
@@ -3359,11 +4060,18 @@ export default function Classroom() {
             hostPlaying={hostPlaying}
             onHostPlayingChange={setHostPlaying}
             videoSyncState={videoSyncState}
-            onEmitVideoState={emitVideoStateToRoom}
+            onEmitVideoState={(videoState) => {
+              emitVideoStateToRoom(videoState);
+              sendStageClock(videoState);
+            }}
             onTotalPagesDetected={handleTotalPagesDetected}
             onPageChange={changePresentedPage}
             onPublishStageFrame={publishStageFrame}
             remoteStageFrame={remoteStageFrame}
+            liveStage={liveStage}
+            isVideoPresenter={isVideoPresenter}
+            onStageTracks={setStageTracks}
+            onStageFileReady={finishLiveStage}
           />
           </div>
         </div>
@@ -3371,44 +4079,86 @@ export default function Classroom() {
     );
   };
 
-  const renderCameraCard = (camTile, compact = false) => {
-    const hasRemoteStream = Boolean(remoteCameraStreams[camTile.key]);
+  const renderCameraCard = (camTile, isThumbnail = false) => {
+    const remoteStream = cameraStreams[camTile.key];
+    const isExpanded = isThumbnail && expandedCamKey === camTile.key;
+    const toggleExpanded = () => {
+      setExpandedCamKey(isExpanded ? '' : camTile.key);
+      setShowAllStudents(false);
+    };
+    const sizeClass = !isThumbnail
+      ? 'relative w-full h-full min-h-0'
+      : isExpanded
+      ? 'absolute inset-2 z-20 cursor-zoom-out'
+      : showAllStudents
+      ? 'relative w-full aspect-video cursor-zoom-in'
+      : 'relative w-24 sm:w-36 aspect-video shrink-0 cursor-zoom-in';
+    // Beside a document the camera fills its half of the screen so the face is large and clear
+    const fitClass = isThumbnail
+      ? isExpanded
+        ? 'object-contain'
+        : 'object-cover'
+      : hasSharedContent
+      ? 'object-contain lg:object-cover'
+      : 'object-contain';
+    const thumbnailProps = isThumbnail
+      ? {
+          role: 'button',
+          tabIndex: 0,
+          title: isExpanded ? 'تصغير' : 'تكبير',
+          onClick: toggleExpanded,
+          onKeyDown: (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              toggleExpanded();
+            }
+          },
+        }
+      : {};
     return (
       <div
         key={camTile.key}
-        className={`relative w-full ${
-          compact ? 'aspect-video max-w-md lg:max-w-none mx-auto' : 'aspect-video'
-        } bg-slate-900 rounded-xl border border-slate-700/80 overflow-hidden flex items-center justify-center shadow-sm`}
+        {...thumbnailProps}
+        className={`${sizeClass} bg-black rounded-xl border border-slate-700/80 overflow-hidden flex items-center justify-center shadow-sm`}
       >
         {camTile.isSelf && isVideoOn ? (
           <video
-            ref={localVideoRef}
+            ref={(el) => {
+              localVideoRef.current = el;
+              if (el && mediaStreamRef.current && el.srcObject !== mediaStreamRef.current) {
+                el.srcObject = mediaStreamRef.current;
+              }
+            }}
             autoPlay
             playsInline
             muted
-            className="w-full h-full object-cover bg-black"
+            className={`w-full h-full ${fitClass} bg-black`}
           />
         ) : (
           <>
-            <video
-              ref={(el) => setRemoteVideoElementRef(camTile.key, el)}
-              autoPlay
-              playsInline
-              className={`w-full h-full object-cover bg-black ${hasRemoteStream ? 'block' : 'hidden'}`}
-            />
-            {!hasRemoteStream && (
+            {remoteStream ? (
+              <RemoteCamera
+                stream={remoteStream}
+                userKey={camTile.key}
+                isLarge={!isThumbnail || isExpanded}
+                setWatchQuality={setWatchQuality}
+                className={`w-full h-full ${fitClass} bg-black`}
+              />
+            ) : (
               <div className="flex flex-col items-center gap-1 text-slate-300 text-[11px] px-2 text-center">
                 <Loader2 className="w-4 h-4 animate-spin text-blue-400" />
-                <span>جاري تحميل بث كاميرا {camTile.name}...</span>
+                {(!isThumbnail || isExpanded) && <span>جاري تحميل بث كاميرا {camTile.name}...</span>}
               </div>
             )}
           </>
         )}
-        <div className="absolute bottom-1.5 right-1.5 bg-black/75 text-white px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1">
-          <span className="truncate max-w-[105px]">{camTile.name}</span>
-          <span className="text-[9px] text-emerald-400">
-            • {roleLabelAr(camTile.role, camTile.isMemberHost)}
-          </span>
+        <div className="absolute bottom-1 right-1 max-w-[calc(100%-0.5rem)] bg-black/75 text-white px-2 py-0.5 rounded-full text-[10px] font-bold flex items-center gap-1">
+          <span className="truncate">{camTile.name}</span>
+          {(!isThumbnail || isExpanded) && (
+            <span className="text-[9px] text-emerald-400 shrink-0">
+              • {roleLabelAr(camTile.role, camTile.isMemberHost)}
+            </span>
+          )}
         </div>
       </div>
     );
@@ -3430,6 +4180,17 @@ export default function Classroom() {
           </span>
         </div>
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          {isRecording && (
+            <button
+              type="button"
+              onClick={stopRecording}
+              title="إيقاف التسجيل وحفظ الفيديو"
+              className="h-8 px-3 shrink-0 rounded-full bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              <span>إيقاف التسجيل</span>
+            </button>
+          )}
           <VoiceStatus getVoiceStats={getVoiceStats} />
           <div className="px-3 py-1.5 rounded-full bg-slate-100 border border-slate-200/70 text-slate-700 text-xs font-mono font-bold hidden sm:flex shrink-0 items-center gap-1.5">
             <Clock className="w-3.5 h-3.5 text-slate-500" />
@@ -3550,17 +4311,35 @@ export default function Classroom() {
         <div className="flex-1 flex flex-col gap-3 min-w-0">
           <div
             ref={stageContainerRef}
-            className={`w-full flex-1 min-h-[320px] lg:flex-none lg:h-[calc(100vh-160px)] lg:min-h-[460px] bg-[#16181c] rounded-2xl border border-slate-800/80 relative overflow-hidden flex ${
-              hasActiveDocument || hasActiveScreenShare
-                ? 'flex-col p-1.5 sm:p-2.5 gap-2 sm:gap-3'
-                : 'flex-col lg:flex-row p-2 sm:p-3.5 gap-2 sm:gap-3.5'
-            }`}
+            className={`w-full flex-1 ${
+              hostCameras.length > 0 && hasSharedContent
+                ? 'min-h-[480px]'
+                : 'min-h-[320px] lg:min-h-[460px]'
+            } lg:flex-none lg:h-[calc(100vh-160px)] bg-[#16181c] rounded-2xl border border-slate-800/80 relative overflow-hidden flex flex-col p-1.5 sm:p-2.5 gap-1.5 sm:gap-2.5`}
           >
+            {/* Large screens: camera and document side by side, same size. Small screens: stacked */}
+            <div className="flex-1 min-h-0 w-full flex flex-col lg:flex-row gap-1.5 sm:gap-2.5">
+            {hostCameras.length > 0 && (
+              <section
+                className={`basis-0 min-h-0 min-w-0 grid auto-rows-fr gap-2 ${
+                  hostCameras.length === 1
+                    ? 'grid-cols-1'
+                    : hasSharedContent
+                    ? 'grid-cols-2 lg:grid-cols-1'
+                    : 'grid-cols-2'
+                }`}
+                style={{ flexGrow: spotlightMode ? 2 : 1 }}
+              >
+                {hostCameras.map((camTile) => renderCameraCard(camTile))}
+              </section>
+            )}
+
+            {(hasSharedContent || hostCameras.length === 0) && (
             <div
-              className={`flex-1 flex items-center justify-center rounded-xl relative overflow-hidden ${
+              className={`flex-1 basis-0 min-w-0 flex items-center justify-center rounded-xl relative overflow-hidden ${
                 hasActiveDocument || hasActiveScreenShare
                   ? 'w-full min-h-0 bg-[#060a14]'
-                  : 'min-h-[180px] lg:min-h-[260px] bg-black/40 border border-slate-800/80 p-3'
+                  : 'min-h-[180px] bg-black/40 border border-slate-800/80 p-3'
               }`}
             >
               {hasActiveDocument ? (
@@ -3630,52 +4409,57 @@ export default function Classroom() {
                   </div>
                 )
               )}
-              {isTimerRunning && (
-                <div className="inset-0 absolute flex items-center justify-center pointer-events-none p-4 z-20">
-                  <div className="bg-slate-900/95 backdrop-blur-md border-2 border-blue-500/70 text-white px-7 py-5 rounded-3xl flex flex-col items-center gap-2 shadow-2xl text-center max-w-sm">
-                    <span className="text-xs font-bold text-blue-300">
-                      {taskTitle.trim() || 'مهمة تدريبية'}
-                    </span>
-                    <div className="flex items-center gap-2.5 text-2xl sm:text-3xl font-extrabold font-mono text-blue-100">
-                      <Clock className="w-6 h-6 text-blue-400 animate-spin" />
-                      <span>
-                        {Math.floor(timeLeft / 60)}:{timeLeft % 60 < 10 ? '0' : ''}{timeLeft % 60}
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-blue-200/80 font-semibold">
-                      الوقت المتبقي لإتمام المهمة
-                    </span>
-                  </div>
-                </div>
-              )}
+            </div>
+            )}
+
             </div>
 
-            {openCameraMembers.length > 0 && (
+            {studentCameras.length > 0 && (
               <section
-                className={`bg-[#1e2127] rounded-xl border border-slate-700/80 p-2 sm:p-3 flex flex-col gap-2 sm:gap-2.5 shrink-0 overflow-y-auto ${
-                  hasActiveDocument || hasActiveScreenShare
-                    ? 'w-full max-h-[125px] lg:max-h-[180px]'
-                    : 'w-full lg:w-[290px] xl:w-[320px] max-h-[48%] lg:max-h-none'
-                }`}
+                className={
+                  showAllStudents
+                    ? 'absolute inset-0 z-20 bg-[#16181c] p-2 grid gap-2 content-start overflow-y-auto grid-cols-[repeat(auto-fill,minmax(150px,1fr))] lg:grid-cols-[repeat(auto-fill,minmax(220px,1fr))]'
+                    : 'w-full shrink-0 flex gap-2 overflow-x-auto'
+                }
+                aria-label="كاميرات الطلاب"
               >
-                <div className={`${hasActiveDocument || hasActiveScreenShare ? 'hidden lg:flex' : 'flex'} items-center justify-between text-xs font-extrabold text-slate-200 pb-1 border-b border-slate-700/70`}>
-                  <span className="flex items-center gap-1.5">
-                    <Video className="w-3.5 h-3.5 text-blue-400" />
-                    <span>الكاميرات المفتوحة ({openCameraMembers.length})</span>
+                {(studentCameras.length > 1 || showAllStudents) && (
+                  <button
+                    key="show-all"
+                    type="button"
+                    onClick={() => {
+                      setShowAllStudents((prev) => !prev);
+                      setExpandedCamKey('');
+                    }}
+                    className={`shrink-0 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer ${
+                      showAllStudents ? 'col-span-full h-10' : 'flex-col w-16'
+                    }`}
+                  >
+                    <LayoutGrid className="w-4 h-4" />
+                    <span>{showAllStudents ? 'رجوع' : `الكل (${studentCameras.length})`}</span>
+                  </button>
+                )}
+                {studentCameras.map((camTile) => renderCameraCard(camTile, true))}
+              </section>
+            )}
+
+            {isTimerRunning && (
+              <div className="inset-0 absolute flex items-center justify-center pointer-events-none p-4 z-30">
+                <div className="bg-slate-900/95 backdrop-blur-md border-2 border-blue-500/70 text-white px-7 py-5 rounded-3xl flex flex-col items-center gap-2 shadow-2xl text-center max-w-sm">
+                  <span className="text-xs font-bold text-blue-300">
+                    {taskTitle.trim() || 'مهمة تدريبية'}
+                  </span>
+                  <div className="flex items-center gap-2.5 text-2xl sm:text-3xl font-extrabold font-mono text-blue-100">
+                    <Clock className="w-6 h-6 text-blue-400 animate-spin" />
+                    <span>
+                      {Math.floor(timeLeft / 60)}:{timeLeft % 60 < 10 ? '0' : ''}{timeLeft % 60}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-blue-200/80 font-semibold">
+                    الوقت المتبقي لإتمام المهمة
                   </span>
                 </div>
-                <div
-                  className={`grid gap-2.5 ${
-                    hasActiveDocument || hasActiveScreenShare
-                      ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
-                      : spotlightMode || openCameraMembers.length === 1
-                      ? 'grid-cols-1'
-                      : 'grid-cols-2 lg:grid-cols-1'
-                  }`}
-                >
-                  {openCameraMembers.map((camTile) => renderCameraCard(camTile, true))}
-                </div>
-              </section>
+              </div>
             )}
           </div>
 
@@ -4071,7 +4855,7 @@ export default function Classroom() {
           <button
             type="button"
             onClick={() => setSpotlightMode((prev) => !prev)}
-            title="تبديل عرض الشبكة / التركيز"
+            title="تكبير صورة المدرب / تساوي الحجم"
             className={`w-9 h-9 rounded-xl flex items-center justify-center transition cursor-pointer ${
               spotlightMode ? 'bg-blue-100 text-blue-700' : 'hover:bg-slate-100 text-slate-700'
             }`}
