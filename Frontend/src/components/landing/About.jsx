@@ -1,10 +1,10 @@
-import { useRef } from 'react';
-import { motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
-import { Award, Briefcase, Phone, Mail, CheckCircle2 } from 'lucide-react';
+import { motion } from 'framer-motion';
+import { Award, Briefcase, Phone, Mail, CheckCircle2, BadgeCheck, MessageCircle } from 'lucide-react';
 import { Image } from '@/components/ui/image';
 import Counter from '@/components/motion/Counter';
 import SectionTitle from './SectionTitle';
-import { TRAINER_IMG } from '@/lib/assets';
+
+const TRAINER_PHOTO = '/logoY.png';
 
 const CHIPS = ['القيادة', 'التواصل والإلقاء', 'التفاوض', 'التخطيط الاستراتيجي', 'بناء الفرق'];
 
@@ -22,185 +22,177 @@ const OTHER_EXPERIENCE = [
   'عمل في عدد من الشركات ومراكز التدريب',
 ];
 
+// value: number that counts up; prefix/suffix are shown around it
 const STATS = [
-  { v: '2+', l: 'عاماً من الخبرة' },
-  { v: 60, l: 'جهة وشركة' },
-  { v: 98, l: '% رضا المتدربين' },
+  { value: 2, suffix: '+', label: 'سنوات من الخبرة' },
+  { value: 60, suffix: '+', label: 'جهة وشركة' },
+  { value: 98, suffix: '%', label: 'رضا المتدربين' },
 ];
 
+const PHONE_DISPLAY = '+250 722 164 601';
+const PHONE_RAW = '250722164601';
+const EMAIL = 'yageza9@gmail.com';
+
+const fadeUp = {
+  hidden: { opacity: 0, y: 24 },
+  visible: (i = 0) => ({ opacity: 1, y: 0, transition: { duration: 0.6, delay: i * 0.08, ease: [0.16, 1, 0.3, 1] } }),
+};
+
 export default function About() {
-  const cardRef = useRef(null);
-
-  // تتبع موقع المؤشر لإعطاء حركة 3D واقعية وبقعة إضاءة
-  const mouseX = useMotionValue(0.5);
-  const mouseY = useMotionValue(0.5);
-
-  const smoothX = useSpring(mouseX, { stiffness: 180, damping: 22 });
-  const smoothY = useSpring(mouseY, { stiffness: 180, damping: 22 });
-
-  const rotateX = useTransform(smoothY, [0, 1], [7, -7]);
-  const rotateY = useTransform(smoothX, [0, 1], [-7, 7]);
-  const glowX = useTransform(smoothX, [0, 1], ['0%', '100%']);
-  const glowY = useTransform(smoothY, [0, 1], ['0%', '100%']);
-
-  const handleMouseMove = (e) => {
-    if (!cardRef.current) return;
-    const rect = cardRef.current.getBoundingClientRect();
-    mouseX.set((e.clientX - rect.left) / rect.width);
-    mouseY.set((e.clientY - rect.top) / rect.height);
-  };
-
-  const handleMouseLeave = () => {
-    mouseX.set(0.5);
-    mouseY.set(0.5);
-  };
-
   return (
     <section id="about" className="py-20 sm:py-28 px-4 sm:px-6 bg-card overflow-hidden">
-      <div className="max-w-7xl mx-auto">
+      <div className="max-w-6xl mx-auto">
         <SectionTitle overline="عن المدرب" title="خبرة تُترجم إلى أثر حقيقي" />
-        <div className="grid lg:grid-cols-2 gap-10 lg:gap-14 items-start">
-          {/* حاوية الصورة بتأثير الكشف (Reveal) + تتبع المؤشر (3D Spotlight) */}
-          <motion.div
-            initial={{ opacity: 0, clipPath: 'inset(12% 12% 12% 12% round 2rem)', scale: 1.06 }}
-            whileInView={{ opacity: 1, clipPath: 'inset(0% 0% 0% 0% round 2rem)', scale: 1 }}
-            viewport={{ once: true, amount: 0.25 }}
-            transition={{ duration: 0.9, ease: [0.16, 1, 0.3, 1] }}
-            className="relative max-w-[310px] sm:max-w-[380px] mx-auto w-full lg:sticky lg:top-24"
-            style={{ perspective: 1100 }}
-          >
-            {/* هالة إضاءة خلفية ناعمة تتنفس بهدوء */}
-            <motion.div
-              animate={{ scale: [1, 1.06, 1], opacity: [0.35, 0.55, 0.35] }}
-              transition={{ duration: 4.5, repeat: Infinity, ease: 'easeInOut' }}
-              className="pointer-events-none absolute -inset-4 rounded-3xl bg-gradient-to-tr from-brand/25 via-gold/20 to-primary/25 blur-2xl"
-            />
 
-            {/* بطاقة الصورة التفاعلية */}
-            <motion.div
-              ref={cardRef}
-              onMouseMove={handleMouseMove}
-              onMouseLeave={handleMouseLeave}
-              style={{ rotateX, rotateY, transformStyle: 'preserve-3d' }}
-              className="group relative rounded-2xl overflow-hidden shadow-xl cursor-pointer bg-background"
-            >
+        <div className="grid lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-10 lg:gap-16 items-start">
+          {/* Photo */}
+          <motion.div
+            initial={{ opacity: 0, scale: 0.97 }}
+            whileInView={{ opacity: 1, scale: 1 }}
+            viewport={{ once: true, amount: 0.3 }}
+            transition={{ duration: 0.8, ease: [0.16, 1, 0.3, 1] }}
+            className="relative w-full max-w-[340px] sm:max-w-[400px] mx-auto lg:sticky lg:top-24"
+          >
+            {/* Offset frame behind the photo */}
+            <div className="absolute inset-0 translate-x-3 translate-y-3 sm:translate-x-4 sm:translate-y-4 rounded-3xl border-2 border-primary/20" aria-hidden="true" />
+
+            <div className="relative rounded-3xl overflow-hidden bg-black shadow-xl aspect-[4/5]">
               <Image
-                src="./logoY.png"
+                src={TRAINER_PHOTO}
                 alt="المدرب أحمد يقظة - T. Ahmed Yageza"
-                className="w-full h-[320px] sm:h-[400px] object-cover transition-transform duration-700 ease-out group-hover:scale-105"
+                className="w-full h-full object-cover"
               />
-
-              {/* طبقة إضاءة تتبع حركة المؤشر */}
-              <motion.div
-                className="pointer-events-none absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300"
-                style={{
-                  background: useTransform(
-                    [glowX, glowY],
-                    ([x, y]) =>
-                      `radial-gradient(circle 180px at ${x} ${y}, rgba(255,255,255,0.28), transparent 80%)`
-                  ),
-                }}
-              />
-            </motion.div>
-          </motion.div>
-
-          {/* عمود النصوص والاعتمادات والخبرات والتواصل */}
-          <motion.div
-            initial={{ opacity: 0, x: 40 }}
-            whileInView={{ opacity: 1, x: 0 }}
-            viewport={{ once: true, amount: 0.2 }}
-            transition={{ duration: 0.7, ease: 'easeOut' }}
-            className="max-w-xl mx-auto lg:mx-0 text-center lg:text-right space-y-6"
-          >
-            <div>
-              <h3 className="font-display text-3xl font-bold">أحمد يقظة</h3>
-              <p className="text-brand font-semibold text-sm mt-1">
-                T. Ahmed Yageza — مدرب معتمد في القيادة والتطوير المهني
-              </p>
-              <p className="text-muted-foreground leading-relaxed mt-4">
-                أكثر من عامين في التدريب وتطوير الأفراد، العمل الإداري، والعمل الجماعي، حاضر وعن بُعد، في قطاعات متعددة. يؤمن أحمد أن التدريب الحقيقي لا ينتهي بشهادة حضور، بل بسلوك جديد يظهر في العمل من اليوم التالي.
-              </p>
-              <p className="text-muted-foreground leading-relaxed mt-3">
-                لهذا صُممت جميع برامجه على قاعدة واحدة: محتوى عميق، تطبيق فوري، ومتابعة شخصية لكل متدرب.
-              </p>
             </div>
 
-            {/* الوسوم */}
-            <div className="flex flex-wrap justify-center lg:justify-start gap-2">
+            {/* Credential badge */}
+            <div className="absolute -bottom-5 right-4 sm:right-6 flex items-center gap-2.5 rounded-2xl bg-card px-4 py-3 shadow-lg border border-border/60">
+              <span className="w-9 h-9 rounded-xl bg-primary text-primary-foreground flex items-center justify-center shrink-0">
+                <BadgeCheck className="w-5 h-5" />
+              </span>
+              <span className="leading-tight text-right">
+                <span className="block text-xs font-extrabold text-foreground">مدرب معتمد</span>
+                <span className="block text-[11px] text-muted-foreground">من {ACCREDITATIONS.length} جهات تدريبية</span>
+              </span>
+            </div>
+          </motion.div>
+
+          {/* Text */}
+          <motion.div
+            initial="hidden"
+            whileInView="visible"
+            viewport={{ once: true, amount: 0.15 }}
+            className="text-center lg:text-right space-y-7 pt-4 lg:pt-0"
+          >
+            <motion.div variants={fadeUp} custom={0}>
+              <h3 className="font-display text-3xl sm:text-4xl font-bold text-foreground">أحمد يقظة</h3>
+              <p className="text-primary font-semibold text-sm mt-2">
+                <span dir="ltr">T. Ahmed Yageza</span> — مدرب معتمد في القيادة والتطوير المهني
+              </p>
+            </motion.div>
+
+            <motion.div variants={fadeUp} custom={1} className="space-y-3 text-muted-foreground leading-loose">
+              <p>
+                أكثر من عامين في التدريب وتطوير الأفراد، العمل الإداري، والعمل الجماعي، حاضر وعن بُعد، في قطاعات متعددة.
+                يؤمن أحمد أن التدريب الحقيقي لا ينتهي بشهادة حضور، بل بسلوك جديد يظهر في العمل من اليوم التالي.
+              </p>
+              <p className="border-r-4 border-primary/30 pr-4 text-foreground/80 font-medium text-right">
+                لهذا صُممت جميع برامجه على قاعدة واحدة: محتوى عميق، تطبيق فوري، ومتابعة شخصية لكل متدرب.
+              </p>
+            </motion.div>
+
+            {/* Areas */}
+            <motion.div variants={fadeUp} custom={2} className="flex flex-wrap justify-center lg:justify-start gap-2">
               {CHIPS.map((c) => (
-                <span key={c} className="rounded-full bg-secondary px-4 py-1.5 text-xs font-semibold">
+                <span key={c} className="rounded-full border border-primary/15 bg-primary/5 text-primary px-3.5 py-1.5 text-xs font-bold">
                   {c}
                 </span>
               ))}
-            </div>
+            </motion.div>
 
-            {/* الإحصائيات */}
-            <div className="grid grid-cols-3 gap-6 pt-2 max-w-md mx-auto lg:mx-0">
+            {/* Stats */}
+            <motion.div variants={fadeUp} custom={3} className="grid grid-cols-3 gap-3">
               {STATS.map((s) => (
-                <div key={s.l}>
-                  <div className="font-display text-2xl sm:text-3xl font-bold text-primary" dir="ltr">
-                    {typeof s.v === 'number' ? <Counter value={s.v} /> : s.v}
-                    {s.l.startsWith('%') ? '%' : ''}
+                <div key={s.label} className="rounded-2xl border border-border/60 bg-background px-3 py-4 text-center">
+                  <div className="font-display text-2xl sm:text-3xl font-bold text-primary">
+                    <bdi dir="ltr">
+                      <Counter value={s.value} />
+                      {s.suffix}
+                    </bdi>
                   </div>
-                  <div className="text-xs text-muted-foreground mt-1">
-                    {s.l.replace('%', '').trim()}
-                  </div>
+                  <div className="text-[11px] sm:text-xs text-muted-foreground mt-1 font-medium">{s.label}</div>
                 </div>
               ))}
-            </div>
+            </motion.div>
 
-            {/* جهات الاعتماد والخبرات الأخرى */}
-            <div className="grid sm:grid-cols-2 gap-4 pt-2 text-right">
-              <div className="rounded-2xl bg-background/80 border border-border/60 p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-brand">
-                  <Award className="w-4 h-4 shrink-0" />
-                  <span>مدرب معتمد من</span>
-                </div>
-                <ul className="space-y-2 text-xs text-foreground/90">
-                  {ACCREDITATIONS.map((item, idx) => (
+            {/* Accreditations & experience */}
+            <motion.div variants={fadeUp} custom={4} className="grid sm:grid-cols-2 gap-4 text-right">
+              <div className="rounded-2xl border border-border/60 bg-background p-5 space-y-3">
+                <h4 className="flex items-center gap-2 text-sm font-extrabold text-foreground">
+                  <span className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+                    <Award className="w-4 h-4" />
+                  </span>
+                  مدرب معتمد من
+                </h4>
+                <ul className="space-y-2.5 text-[13px] text-foreground/85">
+                  {ACCREDITATIONS.map((item) => (
                     <li key={item} className="flex items-start gap-2">
-                      <span className="font-bold text-primary">{idx + 1}.</span>
+                      <BadgeCheck className="w-4 h-4 text-primary mt-0.5 shrink-0" />
                       <span>{item}</span>
                     </li>
                   ))}
                 </ul>
               </div>
 
-              <div className="rounded-2xl bg-background/80 border border-border/60 p-4 space-y-2.5">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-brand">
-                  <Briefcase className="w-4 h-4 shrink-0" />
-                  <span>خبرات أخرى</span>
-                </div>
-                <ul className="space-y-2 text-xs text-foreground/90">
+              <div className="rounded-2xl border border-border/60 bg-background p-5 space-y-3">
+                <h4 className="flex items-center gap-2 text-sm font-extrabold text-foreground">
+                  <span className="w-8 h-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
+                    <Briefcase className="w-4 h-4" />
+                  </span>
+                  خبرات أخرى
+                </h4>
+                <ul className="space-y-2.5 text-[13px] text-foreground/85">
                   {OTHER_EXPERIENCE.map((exp) => (
                     <li key={exp} className="flex items-start gap-2">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 mt-0.5 shrink-0" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0" />
                       <span>{exp}</span>
                     </li>
                   ))}
                 </ul>
               </div>
-            </div>
+            </motion.div>
 
-            {/* أرقام التواصل والبريد الإلكتروني */}
-            <div className="rounded-2xl bg-secondary/60 border border-border/60 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
-              <a
-                href="tel:+250722164601"
-                className="flex items-center justify-center sm:justify-start gap-2 font-bold text-foreground hover:text-brand transition-colors"
-              >
-                <Phone className="w-4 h-4 text-brand shrink-0" />
-                <span>إدارة التدريب:</span>
-                <span dir="ltr">+250 722 164 601</span>
-              </a>
-
-              <a
-                href="mailto:yageza9@gmail.com"
-                className="flex items-center justify-center sm:justify-start gap-2 font-bold text-foreground hover:text-brand transition-colors"
-              >
-                <Mail className="w-4 h-4 text-brand shrink-0" />
-                <span dir="ltr">yageza9@gmail.com</span>
-              </a>
-            </div>
+            {/* Contact */}
+            <motion.div variants={fadeUp} custom={5} className="rounded-2xl bg-primary text-primary-foreground p-5 space-y-4 text-right">
+              <div>
+                <h4 className="text-sm font-extrabold">تواصل مع إدارة التدريب</h4>
+                <p className="text-xs text-primary-foreground/75 mt-0.5">للاستفسار عن البرامج أو التدريب المخصص للجهات والشركات.</p>
+              </div>
+              <div className="grid sm:grid-cols-3 gap-2">
+                <a
+                  href={`https://wa.me/${PHONE_RAW}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="h-11 rounded-xl bg-white text-primary font-bold text-xs flex items-center justify-center gap-2 hover:bg-white/90 transition"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  واتساب
+                </a>
+                <a
+                  href={`tel:+${PHONE_RAW}`}
+                  className="h-11 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-xs flex items-center justify-center gap-2 transition"
+                >
+                  <Phone className="w-4 h-4" />
+                  <span dir="ltr">{PHONE_DISPLAY}</span>
+                </a>
+                <a
+                  href={`mailto:${EMAIL}`}
+                  className="h-11 rounded-xl bg-white/10 hover:bg-white/20 font-bold text-xs flex items-center justify-center gap-2 transition min-w-0 px-2"
+                >
+                  <Mail className="w-4 h-4 shrink-0" />
+                  <span dir="ltr" className="truncate">{EMAIL}</span>
+                </a>
+              </div>
+            </motion.div>
           </motion.div>
         </div>
       </div>

@@ -3,7 +3,7 @@ import {
   Plus, Search, Edit2, Trash2, BookOpen,
   Loader2, X, CheckCircle2, AlertCircle, Upload,
   AlertTriangle, Layers, Video, FileText, PlusCircle, Globe, XCircle,
-  Image as ImageIcon, Eye, EyeOff, Lock, Unlock
+  Image as ImageIcon, Eye, EyeOff, Lock, Unlock, Clock, Users, Calendar, Tag, MonitorPlay, Shield, User
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -68,39 +68,27 @@ const getUserInfo = () => {
 };
 
 // السماح للمدير بالتحكم في التسجيل (فتح / إغلاق / إبقاء مفتوحاً) عند الإضافة والتعديل
-const canManageProgramRegistration = (program = {}) => {
-  const userInfo = getUserInfo();
-  const role = String(userInfo.role || userInfo.user?.role || 'admin').toLowerCase();
-  return role === 'admin';
-};
+// التحكم في التسجيل متاح للمدير على برامج الإدارة فقط (حسب صلاحيات الخادم)
+const canManageProgramRegistration = (program = {}) => ownerTypeOf(program) === 'admin';
 
-const canAdminUpdateProgram = (program = {}) => {
-  const userInfo = getUserInfo();
+// الخادم يسمح بالتعديل وإضافة الأقسام والدروس لصاحب البرنامج فقط، لذلك المدير يعدّل برامج الإدارة فقط
+const canAdminUpdateProgram = (program = {}) => ownerTypeOf(program) === 'admin';
 
-  if (program?.status === 'معتمد') {
-    return false;
+// نوع صاحب البرنامج: من الخادم (owner_type) وإلا يُستنتج محلياً
+const ownerTypeOf = (program = {}) =>
+  program.owner_type || (isAdminOwnProgram(program) ? 'admin' : 'trainer');
+
+// حالة البرنامج حسب صاحبه:
+// - الإدارة: published / unpublished
+// - المدرب: pending / approved / rejected
+const programState = (program = {}) => {
+  const status = String(program.status || '').trim();
+  if (ownerTypeOf(program) === 'admin') {
+    return status === 'منشور' ? 'published' : 'unpublished';
   }
-
-  if (
-    program?.can_edit === false ||
-    program?.canEdit === false ||
-    program?.is_editable === false ||
-    program?.allow_admin_update === false ||
-    program?.read_only === true ||
-    program?.readOnly === true
-  ) {
-    return false;
-  }
-
-  if (Array.isArray(userInfo?.permissions) && userInfo.permissions.includes('programs.view_only')) {
-    return false;
-  }
-
-  if (userInfo?.canEditPrograms === false || userInfo?.can_edit_programs === false) {
-    return false;
-  }
-
-  return true;
+  if (status === 'منشور' || status === 'معتمد') return 'approved';
+  if (status === 'مرفوض') return 'rejected';
+  return 'pending';
 };
 
 // هل البرنامج خاص بالمدير (وليس برنامج مدرب)؟
@@ -124,13 +112,18 @@ const isAdminOwnProgram = (program = {}) => {
   return !program.trainer_id && adminNames.includes(trainerName);
 };
 
+const pretty = (v = '') => String(v).replace(/_/g, ' ');
+const countLectures = (program) =>
+  (program.sections || []).reduce((sum, s) => sum + (Array.isArray(s.lectures) ? s.lectures.length : 0), 0);
+
+// برامج المدربين: بانتظار الموافقة / معتمدة / غير معتمدة — برامج الإدارة: منشورة / غير منشورة
 const CHIPS = [
   { key: 'all', label: 'الكل' },
-  { key: 'قيد_الانتظار', label: 'بانتظار الموافقة' },
-  { key: 'معتمد', label: 'معتمدة' },
-  { key: 'منشور', label: 'منشورة' },
-  { key: 'غير_منشور', label: 'غير منشورة' },
-  { key: 'مرفوض', label: 'غير معتمدة' },
+  { key: 'pending', label: 'بانتظار الموافقة', group: 'trainer' },
+  { key: 'approved', label: 'معتمدة', group: 'trainer' },
+  { key: 'rejected', label: 'غير معتمدة', group: 'trainer' },
+  { key: 'published', label: 'منشورة', group: 'admin' },
+  { key: 'unpublished', label: 'غير منشورة', group: 'admin' },
 ];
 
 export default function AdminPrograms() {
@@ -213,11 +206,8 @@ export default function AdminPrograms() {
   const fetchPrograms = async () => {
     try {
       const token = getToken();
-      // برامج المدير غير المنشورة محفوظة في الخادم بالحالة (معتمد)
-      // وبرامج المدربين المعتمدة تشمل (معتمد) و(منشور)
-      const serverStatus =
-        statusFilter === 'غير_منشور' ? 'معتمد' : statusFilter === 'معتمد' ? 'all' : statusFilter;
-      const url = `${API_URL}/programs/admin/all${serverStatus !== 'all' ? `?status=${encodeURIComponent(serverStatus)}` : ''}`;
+      // جلب كل البرامج مرة واحدة والتصفية تتم في الصفحة حسب صاحب البرنامج وحالته
+      const url = `${API_URL}/programs/admin/all`;
 
       const res = await fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -240,13 +230,13 @@ export default function AdminPrograms() {
 
   useEffect(() => {
     fetchPrograms();
-  }, [statusFilter]);
+  }, []);
 
   const handleOpenModal = (program = null) => {
     if (program && !canAdminUpdateProgram(program)) {
       toast({
         title: 'عرض فقط',
-        description: 'هذا البرنامج معتمد ولا يمكن تعديل بياناته.',
+        description: 'برامج المدربين يعدّلها المدرب صاحب البرنامج فقط.',
       });
       return;
     }
@@ -432,14 +422,16 @@ export default function AdminPrograms() {
     if (statusBusyId) return;
     setStatusBusyId(programId);
     try {
+      // الخادم يتولى كل شيء في طلب واحد: اعتماد برنامج المدرب يجعله ظاهراً للطلاب مباشرة
       await sendStatusAction(program, action);
-      // برنامج المدرب: الاعتماد يجعله ظاهراً للطلاب مباشرة
-      if (action === 'approve' && !isAdminOwnProgram(program)) {
-        await sendStatusAction(program, 'publish');
-      }
+      const messages = {
+        approve: 'تم اعتماد البرنامج وأصبح ظاهراً للطلاب',
+        publish: 'تم نشر البرنامج',
+        unpublish: 'تم إلغاء نشر البرنامج',
+      };
       toast({
         title: 'تم بنجاح',
-        description: 'تم تحديث حالة البرنامج بنجاح',
+        description: messages[action] || 'تم تحديث حالة البرنامج بنجاح',
       });
     } catch (err) {
       toast({
@@ -667,333 +659,402 @@ export default function AdminPrograms() {
     }
   };
 
-  const filtered = programs.filter((program) => {
-    if (statusFilter === 'غير_منشور' && !(program.status === 'معتمد' && isAdminOwnProgram(program))) return false;
-    if (
-      statusFilter === 'معتمد' &&
-      (isAdminOwnProgram(program) || !['معتمد', 'منشور'].includes(program.status))
-    ) return false;
-    if (statusFilter === 'منشور' && !isAdminOwnProgram(program)) return false;
+  const matchesChip = (program, key) => key === 'all' || programState(program) === key;
+  const chipCounts = Object.fromEntries(CHIPS.map((c) => [c.key, programs.filter((p) => matchesChip(p, c.key)).length]));
 
+  const filtered = programs.filter((program) => {
+    if (!matchesChip(program, statusFilter)) return false;
+    const q = search.toLowerCase();
     return (
       !search ||
-      program.title?.toLowerCase().includes(search.toLowerCase()) ||
-      program.trainer_name?.toLowerCase().includes(search.toLowerCase())
+      program.title?.toLowerCase().includes(q) ||
+      program.trainer_name?.toLowerCase().includes(q)
     );
   });
 
   const activeProgramEditable = activeProgram ? canAdminUpdateProgram(activeProgram) : false;
+  const pendingCount = chipCounts.pending || 0;
 
   return (
     <div className="space-y-6 dir-rtl text-right">
 
       {/* رأس الصفحة */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-border/50">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl sm:text-2xl font-extrabold text-foreground">
-            إدارة البرامج التدريبية
-          </h1>
-          <p className="text-xs sm:text-sm font-medium text-muted-foreground mt-1">
-            إدارة ومراجعة برامج المدربين، الاعتماد، النشر، والتحكم في فتح أو إغلاق التسجيل.
+          <h1 className="text-xl sm:text-2xl font-extrabold text-foreground">إدارة البرامج التدريبية</h1>
+          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+            راجع برامج المدربين واعتمدها، وانشر برامجك، وتحكّم في فتح أو إغلاق التسجيل.
           </p>
         </div>
+        <Button
+          onClick={() => handleOpenModal()}
+          className="bg-primary hover:bg-primary/90 text-primary-foreground font-extrabold rounded-xl h-10 text-xs gap-1.5 shrink-0 shadow-md cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          إضافة برنامج جديد
+        </Button>
+      </div>
 
-        <div className="flex items-center gap-3">
-          <div className="relative max-w-xs w-full">
-            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="ابحث باسم البرنامج..."
-              className="pr-9 pl-3 h-10 text-xs sm:text-sm font-semibold border-border/60 bg-secondary/40 focus-visible:ring-2 focus-visible:ring-primary rounded-xl text-right"
-            />
+      {/* تنبيه البرامج بانتظار الموافقة */}
+      {!loading && statusFilter === 'all' && pendingCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setStatusFilter('pending')}
+          className="w-full rounded-2xl border border-amber-200 bg-amber-50 p-4 flex items-center gap-3 text-right hover:shadow-md transition cursor-pointer"
+        >
+          <span className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+            <Clock className="w-5 h-5" />
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-extrabold text-amber-800">
+              {pendingCount} {pendingCount === 1 ? 'برنامج بانتظار' : 'برامج بانتظار'} موافقتك
+            </div>
+            <div className="text-[11px] text-amber-800/80">راجعها واعتمدها أو ارفضها مع ذكر السبب.</div>
           </div>
+          <span className="text-xs font-bold text-amber-800 shrink-0">راجع الآن ‹</span>
+        </button>
+      )}
 
-          <Button
-            onClick={() => handleOpenModal()}
-            className="bg-primary hover:bg-primary/90 text-primary-foreground font-extrabold rounded-xl h-10 text-xs gap-1.5 shrink-0 shadow-md cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            إضافة برنامج جديد
-          </Button>
+      {/* شريط الأدوات */}
+      <div className="bg-card rounded-2xl border border-border/60 shadow-sm p-2 flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+        <div role="tablist" className="flex items-center gap-1 overflow-x-auto">
+          {CHIPS.map((c, i) => {
+            const active = statusFilter === c.key;
+            const groupStart = c.group && CHIPS[i - 1]?.group !== c.group;
+            return (
+              <React.Fragment key={c.key}>
+              {groupStart && (
+                <span className="flex items-center gap-1 px-2 text-[10px] font-extrabold text-muted-foreground/70 whitespace-nowrap border-r border-border/60 mr-1">
+                  {c.group === 'trainer' ? 'برامج المدربين' : 'برامج الإدارة'}
+                </span>
+              )}
+              <button
+                key={c.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setStatusFilter(c.key)}
+                className={cn(
+                  'px-3.5 h-9 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer',
+                  active ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
+                )}
+              >
+                {c.label}
+                <span className={cn(
+                  'mr-1.5 min-w-5 h-5 px-1.5 rounded-full text-[10px] inline-flex items-center justify-center',
+                  active ? 'bg-white/20 text-white' : 'bg-secondary text-foreground/70'
+                )}>
+                  {loading ? '–' : chipCounts[c.key]}
+                </span>
+              </button>
+              </React.Fragment>
+            );
+          })}
+        </div>
+        <div className="relative w-full lg:w-64">
+          <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="ابحث باسم البرنامج أو المدرب..."
+            className="pr-9 pl-3 h-9 text-xs border-border/60 bg-secondary/40 rounded-xl text-right"
+          />
         </div>
       </div>
 
-      {/* أزرار الفلترة حسب الحالة */}
-      <div className="flex items-center gap-2 flex-wrap pb-1">
-        {CHIPS.map((c) => (
-          <button
-            key={c.key}
-            type="button"
-            onClick={() => setStatusFilter(c.key)}
-            className={cn(
-              'rounded-xl px-4 py-2 text-xs font-bold transition-all cursor-pointer',
-              statusFilter === c.key
-                ? 'bg-primary text-primary-foreground shadow-sm'
-                : 'bg-secondary/60 text-muted-foreground hover:bg-secondary hover:text-foreground'
-            )}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
+      {/* قائمة البرامج */}
+      {loading ? (
+        <div className="space-y-3">
+          {[0, 1, 2].map((i) => (
+            <div key={i} className="bg-card rounded-2xl border border-border/60 p-4 flex gap-4 animate-pulse">
+              <div className="w-28 h-20 rounded-xl bg-secondary shrink-0" />
+              <div className="flex-1 space-y-2.5 py-1">
+                <div className="h-4 w-1/3 bg-secondary rounded" />
+                <div className="h-3 w-1/2 bg-secondary rounded" />
+                <div className="h-3 w-1/4 bg-secondary rounded" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : filtered.length === 0 ? (
+        <div className="bg-card rounded-2xl border border-dashed border-border p-10 text-center space-y-3">
+          <div className="w-14 h-14 rounded-2xl bg-primary/10 text-primary flex items-center justify-center mx-auto">
+            <BookOpen className="w-7 h-7" />
+          </div>
+          <h3 className="font-extrabold text-foreground">لا توجد برامج مطابقة</h3>
+          <p className="text-xs text-muted-foreground">جرّب تبويباً آخر أو كلمة بحث مختلفة.</p>
+          {(search || statusFilter !== 'all') && (
+            <Button
+              variant="outline"
+              onClick={() => { setSearch(''); setStatusFilter('all'); }}
+              className="rounded-xl h-9 text-xs font-bold cursor-pointer"
+            >
+              عرض كل البرامج
+            </Button>
+          )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filtered.map((program) => {
+            const programId = program.id || program._id;
+            const isTrainerProgram = ownerTypeOf(program) === 'trainer';
+            const pState = programState(program);
+            const isPublished = pState === 'published';
+            const isUnpublished = pState === 'unpublished';
+            const isTrainerApproved = pState === 'approved';
+            const isPending = pState === 'pending';
+            const isRejected = pState === 'rejected';
+            const isRegOpen = program.is_registration_open !== false;
+            const canToggleReg = canManageProgramRegistration(program);
+            const coverUrl = resolveAssetUrl(program.image_url || '');
+            const canEditRow = canAdminUpdateProgram(program);
+            const busy = statusBusyId === programId;
+            const sectionsCount = (program.sections || []).length;
+            const lecturesCount = countLectures(program);
 
-      {/* جدول عرض البرامج */}
-      <div className="bg-card rounded-2xl border border-border/50 overflow-hidden shadow-md">
-        <div className="overflow-x-auto">
-          <table className="w-full text-right text-xs sm:text-sm">
-            <thead className="bg-secondary/60 text-muted-foreground text-[11px] font-bold uppercase tracking-wider border-b border-border/40">
-              <tr>
-                <th className="px-4 py-3.5 text-right">البرنامج</th>
-                <th className="px-4 py-3.5 text-right">المدرب</th>
-                <th className="px-4 py-3.5 text-right">النوع والطريقة</th>
-                <th className="px-4 py-3.5 text-right">السعر</th>
-                <th className="px-4 py-3.5 text-right">التسجيل</th>
-                <th className="px-4 py-3.5 text-right">المحتوى والدروس</th>
-                <th className="px-4 py-3.5 text-right">الحالة</th>
-                <th className="px-4 py-3.5 text-left">الإجراءات</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/40 font-medium text-foreground">
-              {loading ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-12">
-                    <Loader2 className="w-6 h-6 animate-spin mx-auto text-primary" />
-                  </td>
-                </tr>
-              ) : filtered.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-12 text-muted-foreground font-semibold text-xs">
-                    لا توجد برامج مطابقة لمعايير البحث.
-                  </td>
-                </tr>
-              ) : (
-                filtered.map((program) => {
-                  const programId = program.id || program._id;
-                  const title = program.title;
-                  const status = program.status;
-                  const isPublished = status === 'منشور';
-                  const isTrainerProgram = !isAdminOwnProgram(program);
-                  const isApproved = status === 'معتمد';
-                  // برنامج المدير المعتمد وغير المنشور يظهر (غير منشورة)
-                  const isUnpublished = isApproved && !isTrainerProgram;
-                  // برنامج المدرب: معتمد أو غير معتمد فقط
-                  const isTrainerApproved = isTrainerProgram && (isApproved || isPublished);
-                  const isPending = status === 'قيد_الانتظار';
-                  const isRejected = status === 'مرفوض';
-                  const isRegOpen = program.is_registration_open !== false;
-                  const canToggleReg = canManageProgramRegistration(program);
-                  const coverUrl = resolveAssetUrl(program.image_url || '');
-                  const canEditRow = canAdminUpdateProgram(program);
+            const badge = isUnpublished
+              ? { label: 'غير منشورة', cls: 'bg-slate-100 text-slate-600 border-slate-200', icon: EyeOff }
+              : isPublished || isTrainerApproved
+              ? { label: isTrainerApproved ? 'معتمد' : 'منشور', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', icon: CheckCircle2 }
+              : isRejected
+              ? { label: 'غير معتمد', cls: 'bg-rose-50 text-rose-700 border-rose-200', icon: XCircle }
+              : { label: 'بانتظار الموافقة', cls: 'bg-amber-50 text-amber-700 border-amber-200', icon: Clock };
+            const BadgeIcon = badge.icon;
 
-                  return (
-                    <tr key={programId} className="hover:bg-secondary/35 transition-colors">
-                      <td className="px-4 py-3.5 font-bold">
-                        <div className="flex items-center gap-3">
-                          {coverUrl ? (
-                            <img src={coverUrl} alt="" className="w-9 h-9 rounded-lg object-cover shrink-0 border border-border/50" />
-                          ) : (
-                            <div className="w-9 h-9 rounded-xl bg-primary/10 text-primary font-black text-xs flex items-center justify-center shrink-0">
-                              <BookOpen className="w-4 h-4" />
-                            </div>
-                          )}
-                          <div>
-                            <div className="truncate max-w-[220px] text-foreground">{title}</div>
-                            <div className="text-[10px] text-muted-foreground font-medium truncate">{program.date || ''}</div>
-                          </div>
+            return (
+              <article
+                key={programId}
+                className={cn(
+                  'bg-card rounded-2xl border shadow-sm hover:shadow-md transition p-3 sm:p-4',
+                  isPending ? 'border-amber-300' : isRejected ? 'border-rose-200' : 'border-border/60 hover:border-primary/30'
+                )}
+              >
+                <div className="flex flex-col lg:flex-row lg:items-center gap-4">
+                  <div className="flex gap-3 sm:gap-4 flex-1 min-w-0">
+                    {/* الصورة */}
+                    <div className="w-20 h-16 sm:w-32 sm:h-20 rounded-xl overflow-hidden bg-primary/10 shrink-0 border border-border/40">
+                      {coverUrl ? (
+                        <img src={coverUrl} alt="" className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-primary">
+                          <BookOpen className="w-7 h-7" />
                         </div>
-                      </td>
+                      )}
+                    </div>
 
-                      <td className="px-4 py-3.5 text-foreground/85 font-semibold">
-                        {program.trainer_name || 'الإدارة'}
-                      </td>
-
-                      <td className="px-4 py-3.5">
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-primary/10 text-primary capitalize">
-                          {program.modality || 'عن_بعد'}
-                        </span>
-                      </td>
-
-                      <td className="px-4 py-3.5 text-primary font-extrabold">
-                        {program.price > 0 ? `${program.price} ${program.currency || 'RWF'}` : 'مجاني'}
-                      </td>
-
-                      <td className="px-4 py-3.5">
-                        {canToggleReg ? (
-                          <button
-                            type="button"
-                            disabled={togglingRegId === programId}
-                            onClick={() => handleToggleRegistration(program)}
-                            className={cn(
-                              'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-extrabold border transition-all cursor-pointer',
-                              isRegOpen
-                                ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30 hover:bg-emerald-500/25'
-                                : 'bg-rose-500/15 text-rose-700 border-rose-500/30 hover:bg-rose-500/25'
-                            )}
-                          >
-                            {togglingRegId === programId ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : isRegOpen ? (
-                              <Unlock className="w-3 h-3" />
-                            ) : (
-                              <Lock className="w-3 h-3" />
-                            )}
-                            <span>{isRegOpen ? 'التسجيل مفتوح (إغلاق)' : 'التسجيل مغلق (فتح)'}</span>
-                          </button>
-                        ) : (
-                          <span
-                            className={cn(
-                              'inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-bold',
-                              isRegOpen
-                                ? 'bg-emerald-500/10 text-emerald-700'
-                                : 'bg-rose-500/10 text-rose-700'
-                            )}
-                          >
-                            {isRegOpen ? 'مفتوح' : 'مغلق'}
+                    {/* المعلومات */}
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-extrabold text-foreground text-sm sm:text-base truncate">{program.title}</h3>
+                        {!(isPublished || isTrainerApproved) && (
+                          <span className={cn('inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full border shrink-0', badge.cls)}>
+                            <BadgeIcon className="w-3 h-3" />
+                            {badge.label}
                           </span>
                         )}
-                      </td>
+                      </div>
 
-                      <td className="px-4 py-3.5">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                        <span className={cn(
+                          'inline-flex items-center gap-1 font-bold px-1.5 py-0.5 rounded-md',
+                          isTrainerProgram ? 'bg-violet-50 text-violet-700' : 'bg-primary/10 text-primary'
+                        )}>
+                          {isTrainerProgram ? <User className="w-3 h-3" /> : <Shield className="w-3 h-3" />}
+                          {isTrainerProgram ? program.trainer_name || 'مدرب' : 'الإدارة'}
+                        </span>
+                        <span className="font-extrabold text-primary">
+                          {program.price > 0 ? <bdi>{program.price} {program.currency || 'RWF'}</bdi> : 'مجاني'}
+                        </span>
+                        <span className="inline-flex items-center gap-1"><Tag className="w-3 h-3" />{pretty(program.type || 'دورة_تدريبية')}</span>
+                        <span className="inline-flex items-center gap-1"><MonitorPlay className="w-3 h-3" />{pretty(program.modality || 'عن_بعد')}</span>
+                        {program.date && (
+                          <span className="inline-flex items-center gap-1"><Calendar className="w-3 h-3" /><bdi>{program.date}</bdi></span>
+                        )}
+                        {program.capacity ? (
+                          <span className="inline-flex items-center gap-1"><Users className="w-3 h-3" />{program.capacity} مقعد</span>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                        {/* التسجيل: يظهر فقط عندما يكون مغلقاً */}
+                        {!isRegOpen && (
+                          <>
+                            <span className="inline-flex items-center gap-1 font-bold text-rose-700">
+                              <Lock className="w-3 h-3" />
+                              التسجيل مغلق
+                            </span>
+                            <span className="text-border">|</span>
+                          </>
+                        )}
+
+                        {lecturesCount === 0 ? (
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-700">
+                            <AlertCircle className="w-3 h-3" />
+                            لا توجد دروس
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 font-semibold text-foreground/70">
+                            <Layers className="w-3 h-3" />
+                            {sectionsCount} قسم · {lecturesCount} درس
+                          </span>
+                        )}
+                      </div>
+
+                      {isRejected && program.rejection_reason && (
+                        <p className="text-[11px] text-rose-700">
+                          <span className="font-bold">سبب الرفض:</span> {program.rejection_reason}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* الإجراءات */}
+                  <div className="flex flex-wrap items-center gap-2 shrink-0 lg:border-r lg:border-border/50 lg:pr-4">
+                    {isPending && (
+                      <>
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => handleManageStatus(program, 'approve')}
+                          className="h-9 px-3.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-1.5 cursor-pointer whitespace-nowrap"
+                        >
+                          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                          اعتماد
+                        </Button>
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => handleOpenCurriculum(program)}
-                          className="h-7 px-2.5 text-[11px] font-bold rounded-lg border-primary/30 text-primary hover:bg-primary/10 gap-1.5 cursor-pointer"
+                          disabled={busy}
+                          onClick={() => { setItemToReject(program); setRejectModalOpen(true); }}
+                          className="h-9 px-3.5 text-xs font-bold text-rose-700 border-rose-300 hover:bg-rose-50 rounded-xl gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          <Layers className="w-3.5 h-3.5" />
-                          الأقسام والأدروس
+                          <XCircle className="w-3.5 h-3.5" />
+                          رفض
                         </Button>
-                      </td>
+                      </>
+                    )}
+                    {isTrainerProgram && isRejected && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => handleManageStatus(program, 'approve')}
+                        className="h-9 px-3.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                        اعتماد
+                      </Button>
+                    )}
+                    {isUnpublished && (
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => handleManageStatus(program, 'publish')}
+                        className="h-9 px-3.5 text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground rounded-xl gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Globe className="w-3.5 h-3.5" />}
+                        نشر
+                      </Button>
+                    )}
 
-                      <td className="px-4 py-3.5">
-                        <span className={cn(
-                          'inline-flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-0.5 rounded-md capitalize',
-                          isPublished && 'bg-emerald-500/15 text-emerald-700',
-                          isTrainerApproved && 'bg-emerald-500/15 text-emerald-700',
-                          isUnpublished && 'bg-slate-500/15 text-slate-700',
-                          isPending && 'bg-amber-500/15 text-amber-700',
-                          isRejected && 'bg-destructive/15 text-destructive',
-                        )}>
-                          {(isPublished || isTrainerApproved) && <CheckCircle2 className="w-3 h-3" />}
-                          {isPending && <AlertCircle className="w-3 h-3" />}
-                          {isUnpublished && <EyeOff className="w-3 h-3" />}
-                          {isRejected && <XCircle className="w-3 h-3" />}
-                          {isUnpublished
-                            ? 'غير منشورة'
-                            : isTrainerApproved
-                            ? 'معتمد'
-                            : isRejected && isTrainerProgram
-                            ? 'غير معتمد'
-                            : (status || 'قيد_الانتظار').replace(/_/g, ' ')}
-                        </span>
-                      </td>
+                    <Button
+                      size="sm"
+                      onClick={() => handleOpenCurriculum(program)}
+                      className="h-9 px-3.5 text-xs font-bold rounded-xl gap-1.5 cursor-pointer whitespace-nowrap bg-primary/10 text-primary hover:bg-primary/15"
+                    >
+                      <Layers className="w-4 h-4" />
+                      المنهج
+                    </Button>
 
-                      <td className="px-4 py-3.5 text-left">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {isPending && (
-                            <>
-                              <Button
-                                size="sm"
-                                disabled={statusBusyId === programId}
-                              onClick={() => handleManageStatus(program, 'approve')}
-                                className="h-7 px-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1 cursor-pointer"
-                              >
-                                <CheckCircle2 className="w-3 h-3" />
-                                اعتماد
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                onClick={() => { setItemToReject(program); setRejectModalOpen(true); }}
-                                className="h-7 px-2 text-[11px] font-bold text-destructive hover:bg-destructive/10 border-destructive/30 rounded-lg gap-1 cursor-pointer"
-                              >
-                                <XCircle className="w-3 h-3" />
-                                رفض
-                              </Button>
-                            </>
-                          )}
-                          {isTrainerApproved && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              disabled={statusBusyId === programId}
-                              onClick={() => handleManageStatus(program, 'reject')}
-                              className="h-7 px-2 text-[11px] font-bold text-destructive hover:bg-destructive/10 border-destructive/30 rounded-lg gap-1 cursor-pointer"
-                            >
-                              <XCircle className="w-3 h-3" />
-                              إلغاء الاعتماد
-                            </Button>
-                          )}
-                          {isTrainerProgram && isRejected && (
-                            <Button
-                              size="sm"
-                              disabled={statusBusyId === programId}
-                              onClick={() => handleManageStatus(program, 'approve')}
-                              className="h-7 px-2 text-[11px] font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg gap-1 cursor-pointer"
-                            >
-                              <CheckCircle2 className="w-3 h-3" />
-                              اعتماد
-                            </Button>
-                          )}
-                          {isUnpublished && (
-                            <Button
-                              size="sm"
-                              onClick={() => handleManageStatus(program, 'publish')}
-                              className="h-7 px-2 text-[11px] font-bold bg-primary hover:bg-primary/90 text-primary-foreground rounded-lg gap-1 cursor-pointer"
-                            >
-                              <Globe className="w-3 h-3" />
-                              نشر
-                            </Button>
-                          )}
-                          {isPublished && !isTrainerProgram && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() => handleManageStatus(program, 'unpublish')}
-                              className="h-7 px-2 text-[11px] font-bold text-amber-700 border-amber-500/30 hover:bg-amber-500/10 rounded-lg cursor-pointer"
-                            >
-                              إلغاء النشر
-                            </Button>
-                          )}
+                    {canEditRow && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleOpenModal(program)}
+                        className="h-9 px-3.5 text-xs font-bold rounded-xl gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        تعديل
+                      </Button>
+                    )}
 
-                          {canEditRow && (
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              onClick={() => handleOpenModal(program)}
-                              className="h-8 w-8 p-0 text-muted-foreground hover:text-primary hover:bg-primary/10 rounded-lg cursor-pointer"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => promptDelete(program)}
-                            className="h-8 w-8 p-0 text-destructive/80 hover:text-destructive hover:bg-destructive/10 rounded-lg cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                    {/* إجراءات أقل استخداماً */}
+                    {canToggleReg && (
+                      <Button
+                        size="sm"
+                        variant={isRegOpen ? 'ghost' : 'outline'}
+                        disabled={togglingRegId === programId}
+                        onClick={() => handleToggleRegistration(program)}
+                        className={cn(
+                          'h-9 px-2.5 text-[11px] font-bold rounded-xl gap-1 cursor-pointer whitespace-nowrap',
+                          isRegOpen
+                            ? 'text-muted-foreground hover:text-rose-700 hover:bg-rose-50'
+                            : 'text-emerald-700 border-emerald-300 hover:bg-emerald-50'
+                        )}
+                      >
+                        {togglingRegId === programId ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : isRegOpen ? (
+                          <Lock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Unlock className="w-3.5 h-3.5" />
+                        )}
+                        {isRegOpen ? 'إغلاق التسجيل' : 'فتح التسجيل'}
+                      </Button>
+                    )}
+                    {isTrainerApproved && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => { setItemToReject(program); setRejectModalOpen(true); }}
+                        className="h-9 px-2.5 text-[11px] font-bold text-muted-foreground hover:text-rose-700 hover:bg-rose-50 rounded-xl cursor-pointer whitespace-nowrap"
+                      >
+                        إلغاء الاعتماد
+                      </Button>
+                    )}
+                    {isPublished && !isTrainerProgram && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => handleManageStatus(program, 'unpublish')}
+                        className="h-9 px-2.5 text-[11px] font-bold text-muted-foreground hover:text-amber-700 hover:bg-amber-50 rounded-xl cursor-pointer whitespace-nowrap"
+                      >
+                        إلغاء النشر
+                      </Button>
+                    )}
+
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="حذف البرنامج"
+                      aria-label="حذف البرنامج"
+                      onClick={() => promptDelete(program)}
+                      className="h-9 w-9 p-0 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-xl cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
         </div>
-      </div>
+      )}
 
       {/* نافذة إنشاء أو تعديل البرنامج */}
       {modalOpen && (
-        <div className="fixed inset-0 bg-foreground/45 backdrop-blur-xs z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-card text-card-foreground rounded-3xl border border-border/50 max-w-3xl w-full p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto text-right">
             <div className="flex items-center justify-between pb-3 border-b border-border/50 sticky top-0 bg-card z-10">
-              <h2 className="font-extrabold text-foreground text-base">
-                {editingItem ? 'تعديل البرنامج التدريبي' : 'إضافة برنامج جديد'}
-              </h2>
+              <div className="flex items-center gap-3">
+                <span className="w-9 h-9 rounded-xl bg-primary/10 text-primary flex items-center justify-center">
+                  {editingItem ? <Edit2 className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                </span>
+                <h2 className="font-extrabold text-foreground text-base">
+                  {editingItem ? 'تعديل البرنامج التدريبي' : 'إضافة برنامج جديد'}
+                </h2>
+              </div>
               <button type="button" onClick={() => setModalOpen(false)} className="text-muted-foreground hover:text-foreground cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
@@ -1085,7 +1146,7 @@ export default function AdminPrograms() {
                 <Label className="text-xs font-bold text-foreground">صورة الغلاف</Label>
                 <div className="flex items-center gap-4">
                   {imagePreview && (
-                    <img src={imagePreview} alt="معاينة" className="w-16 h-16 rounded-xl object-cover border border-border/60 shrink-0" />
+                    <img src={imagePreview} alt="معاينة" className="w-28 h-20 rounded-xl object-cover border border-border/60 shrink-0" />
                   )}
                   <label className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-border/70 hover:border-primary rounded-2xl p-4 cursor-pointer bg-secondary/30 transition-all">
                     <Upload className="w-5 h-5 text-muted-foreground mb-1" />
@@ -1119,7 +1180,7 @@ export default function AdminPrograms() {
                 </div>
               </div>
 
-              <div className="grid sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 <div className="space-y-1">
                   <Label className="text-xs font-bold text-foreground">التاريخ</Label>
                   <Input
@@ -1135,6 +1196,17 @@ export default function AdminPrograms() {
                     value={formData.time}
                     onChange={(e) => setFormData({ ...formData, time: e.target.value })}
                     placeholder="مثال: 17:00"
+                    className="h-10 text-xs font-semibold rounded-xl text-right bg-secondary/40 border-border/60"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-bold text-foreground">عدد المقاعد</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    value={formData.capacity}
+                    onChange={(e) => setFormData({ ...formData, capacity: Number(e.target.value) })}
+                    placeholder="مثال: 30"
                     className="h-10 text-xs font-semibold rounded-xl text-right bg-secondary/40 border-border/60"
                   />
                 </div>
@@ -1174,7 +1246,7 @@ export default function AdminPrograms() {
 
       {/* نافذة استعراض / إدارة المنهج والأقسام والدروس */}
       {curriculumModalOpen && activeProgram && (
-        <div className="fixed inset-0 bg-foreground/45 backdrop-blur-xs z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-card text-card-foreground rounded-3xl border border-border/50 max-w-3xl w-full p-6 space-y-6 shadow-2xl max-h-[92vh] overflow-y-auto text-right">
 
             <div className="flex items-center justify-between pb-3 border-b border-border/50 sticky top-0 bg-card z-10">
@@ -1360,7 +1432,7 @@ export default function AdminPrograms() {
 
       {/* نافذة إضافة درس أو محاضرة */}
       {lectureModalOpen && activeProgramEditable && (
-        <div className="fixed inset-0 bg-foreground/50 backdrop-blur-xs z-50 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 overflow-y-auto">
           <div className="bg-card text-card-foreground rounded-3xl border border-border/50 max-w-md w-full p-6 space-y-4 shadow-2xl text-right">
             <div className="flex items-center justify-between pb-3 border-b border-border/50">
               <h3 className="font-extrabold text-foreground text-sm">
@@ -1478,13 +1550,13 @@ export default function AdminPrograms() {
 
       {/* نافذة سبب الرفض */}
       {rejectModalOpen && (
-        <div className="fixed inset-0 z-50 bg-foreground/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card text-card-foreground rounded-3xl border border-border/50 max-w-md w-full p-6 shadow-2xl relative space-y-4 text-right">
             <h3 className="font-extrabold text-foreground text-base">
-              رفض البرنامج التدريبي
+              {itemToReject && programState(itemToReject) === 'approved' ? 'إلغاء اعتماد البرنامج' : 'عدم اعتماد البرنامج'}
             </h3>
             <p className="text-xs text-muted-foreground">
-              يرجى كتابة سبب الرفض ليطّلع عليه المدرب كإشعار توضيحي.
+              «{itemToReject?.title}» — اكتب السبب ليصل إلى المدرب كإشعار، وسيختفي البرنامج من الموقع حتى يعدّله ويُعاد اعتماده.
             </p>
             <form onSubmit={handleConfirmReject} className="space-y-3">
               <textarea
@@ -1520,7 +1592,7 @@ export default function AdminPrograms() {
 
       {/* نافذة تأكيد الحذف */}
       {deleteModalOpen && (
-        <div className="fixed inset-0 z-50 bg-foreground/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-card text-card-foreground rounded-3xl border border-border/50 max-w-sm w-full p-6 shadow-2xl relative space-y-4 text-center">
             <div className="w-12 h-12 rounded-full bg-destructive/15 text-destructive flex items-center justify-center mx-auto mb-2">
               <AlertTriangle className="w-6 h-6" />
@@ -1529,7 +1601,7 @@ export default function AdminPrograms() {
               حذف البرنامج
             </h3>
             <p className="text-xs text-muted-foreground">
-              هل أنت متأكد من رغبتك في حذف هذا البرنامج؟ لا يمكن التراجع عن هذا الإجراء نهائياً.
+              سيتم حذف «{itemToDelete?.title}» مع كل أقسامه ودروسه. لا يمكن التراجع عن هذا الإجراء.
             </p>
             <div className="flex items-center gap-3 pt-2">
               <Button

@@ -36,7 +36,6 @@ import ContactPage from "./pages/public/ContactPage";
 // لوحات التحكم والصفحات الأخرى
 import AppLayout from "@/components/layout/AppLayout";
 import RoleGate from "@/components/layout/RoleGate";
-import Home from "./pages/Home";
 import Classroom from "./pages/Classroom";
 import TrainerRegister from "./pages/trainer/TrainerRegister";
 import TrainerDashboard from "./pages/trainer/TrainerDashboard";

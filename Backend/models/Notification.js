@@ -24,7 +24,8 @@ const notificationSchema = new mongoose.Schema({
   },
   type: {
     type: String,
-    enum: ['session', 'alert', 'info', 'booking', 'system', "عام"], // أضف 'session' هنا
+    // 'حجز' is used by the booking controller when the admin confirms or rejects
+    enum: ['session', 'alert', 'info', 'booking', 'system', 'عام', 'حجز'],
     default: 'عام'
   },
   link: {
