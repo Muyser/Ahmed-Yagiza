@@ -10,7 +10,8 @@ import {
   Users, RefreshCw, Search, UserPlus, Hand, Shield,
   LayoutGrid, Info, Maximize2, Minimize2, MoreVertical,
   PhoneOff, X, ChevronUp, ChevronDown, ChevronLeft, ChevronRight,
-  Presentation, ZoomIn, ZoomOut, ExternalLink, Film, Pause, Volume2, VolumeX
+  Presentation, ZoomIn, ZoomOut, ExternalLink, Film, Pause, Volume2, VolumeX,
+  ScreenShare, ScreenShareOff
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -380,8 +381,10 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
   }, []);
 
   const setStageTracks = useCallback(
-    (next) => {
+    (next, onlyIfId) => {
       const previousId = stageTracksRef.current.id;
+      // A closing video must not stop a screen share that has already replaced it
+      if (!next && onlyIfId && previousId !== onlyIfId) return;
       stageTracksRef.current = next || { id: '', audio: null, video: null };
       sendStageVideo();
       if (previousId !== stageTracksRef.current.id) sendMyState();
@@ -1396,7 +1399,7 @@ function DocumentStageViewer({
       el.removeEventListener('playing', onPlaying);
       stream?.removeEventListener('addtrack', publish);
       stream?.getTracks().forEach((track) => track.stop());
-      onStageTracks?.(null);
+      onStageTracks?.(null, hostVideoUrl);
     };
   }, [docType, isVideoPresenter, hostVideoUrl, onStageTracks]);
 
@@ -2207,6 +2210,10 @@ export default function Classroom() {
   const screenVideoRef = useRef(null);
   const remoteScreenVideoRef = useRef(null);
   const screenStreamRef = useRef(null);
+  const screenShareIdRef = useRef('');
+  const screenShareBusyRef = useRef(false);
+  const stopScreenShareRef = useRef(null);
+  const [screenMuted, setScreenMuted] = useState(false);
   const remoteStreamRef = useRef(null);
   const peerConnectionsRef = useRef({});
   const socketRef = useRef(null);
@@ -2415,6 +2422,8 @@ export default function Classroom() {
   const presentFileOnStage = useCallback(
     async (fileItem) => {
       if (!canControlStageRef.current || !fileItem) return;
+      // Opening a file ends the screen share
+      if (isScreenSharingRef.current) await stopScreenShareRef.current?.();
       lastLocalDocOpenRef.current = Date.now();
       setRemoteStageFrame(null);
       latestStageFrameRef.current = null;
@@ -2729,13 +2738,6 @@ export default function Classroom() {
       } else {
         socket.emit('session:request-stage-frame', { sessionId: id });
       }
-      if (!canControlStageRef.current && sessionRef.current?.screen_share?.is_sharing) {
-        socket.emit('session:request-screen-stream', {
-          sessionId: id,
-          viewer_id: currentUser._id,
-          viewer_name: currentUser.name,
-        });
-      }
     });
 
     socket.on('session:request-document-state', ({ requesterSocketId } = {}) => {
@@ -2902,32 +2904,14 @@ export default function Classroom() {
       if (!shareState) return;
       if (shareState.is_sharing) {
         setRemoteScreenShare(shareState);
-        if (!canControlStageRef.current) {
-          socket.emit('session:request-screen-stream', {
-            sessionId: id,
-            targetSocketId: payload?.presenterSocketId,
-            viewer_id: currentUser._id,
-            viewer_name: currentUser.name,
-          });
-        }
       } else {
         setRemoteScreenShare(null);
-        cleanupPeerConnections();
-        if (screenStreamRef.current) {
-          screenStreamRef.current.getTracks().forEach(track => track.stop());
-          screenStreamRef.current = null;
-        }
-        if (screenVideoRef.current) {
-          screenVideoRef.current.srcObject = null;
-        }
-        setIsScreenSharing(false);
       }
     });
 
     socket.on('session:request-screen-stream', ({ viewerSocketId } = {}) => {
-      if (canControlStageRef.current && isScreenSharingRef.current && viewerSocketId) {
-        createHostOfferForViewer(viewerSocketId);
-      }
+      // Screen video now travels with the cameras, nothing to do here
+      void viewerSocketId;
     });
 
     socket.on('session:webrtc-offer', async ({ fromSocketId, sdp } = {}) => {
@@ -3400,14 +3384,15 @@ export default function Classroom() {
   };
 
   const stopScreenShare = async (notifyServer = true) => {
-    cleanupPeerConnections();
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(track => track.stop());
-      screenStreamRef.current = null;
-    }
-    if (screenVideoRef.current) {
-      screenVideoRef.current.srcObject = null;
-    }
+    const stream = screenStreamRef.current;
+    screenStreamRef.current = null;
+    stream?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    if (screenVideoRef.current) screenVideoRef.current.srcObject = null;
+    if (screenShareIdRef.current) setStageTracks(null, screenShareIdRef.current);
+    screenShareIdRef.current = '';
     setIsScreenSharing(false);
     setRemoteScreenShare(null);
     if (notifyServer) {
@@ -3418,12 +3403,52 @@ export default function Classroom() {
       }
     }
   };
+  stopScreenShareRef.current = stopScreenShare;
 
-  useEffect(() => {
-    if (isScreenSharing && screenVideoRef.current && screenStreamRef.current) {
-      screenVideoRef.current.srcObject = screenStreamRef.current;
+  const startScreenShare = async () => {
+    if (!canControlStage || screenShareBusyRef.current || isScreenSharingRef.current) return;
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      toast({
+        title: 'مشاركة الشاشة غير مدعومة',
+        description: 'شارك الشاشة من متصفح Chrome أو Edge على الكمبيوتر.',
+        variant: 'destructive',
+      });
+      return;
     }
-  }, [isScreenSharing]);
+    screenShareBusyRef.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        // "Entire screen" opens first in the picker; window and tab stay available
+        video: { frameRate: { ideal: 15, max: 30 }, displaySurface: 'monitor' },
+        audio: true,
+        monitorTypeSurfaces: 'include',
+        systemAudio: 'include',
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'include',
+      });
+      const [video] = stream.getVideoTracks();
+      const [audio = null] = stream.getAudioTracks();
+      // Sharp text matters more than smooth motion on a shared screen
+      if ('contentHint' in video) video.contentHint = 'detail';
+      if (activeDocumentRef.current?.is_presenting) await closePresentedDocument();
+      screenStreamRef.current = stream;
+      screenShareIdRef.current = `screen:${Date.now()}`;
+      setStageTracks({ id: screenShareIdRef.current, audio, video });
+      setIsScreenSharing(true);
+      // "Stop sharing" in the browser bar also ends it here
+      video.onended = () => stopScreenShare();
+      syncScreenShareBackend(true, 'screen').catch((err) =>
+        console.warn('تعذر حفظ حالة مشاركة الشاشة في الخادم:', err)
+      );
+      toast({ title: 'بدأت مشاركة الشاشة', description: 'الطلاب يشاهدون شاشتك الآن.' });
+    } catch (err) {
+      if (err?.name !== 'NotAllowedError') {
+        toast({ title: 'تعذرت مشاركة الشاشة', description: err?.message, variant: 'destructive' });
+      }
+    } finally {
+      screenShareBusyRef.current = false;
+    }
+  };
 
   useEffect(() => {
     let interval = null;
@@ -3925,7 +3950,9 @@ export default function Classroom() {
   // Trainer/admin cameras are large on top, student cameras are small at the bottom
   const hostCameras = openCameraMembers.filter((tile) => tile.isMemberHost);
   const studentCameras = openCameraMembers.filter((tile) => !tile.isMemberHost);
-  const hasActiveScreenShare = Boolean(isScreenSharing || remoteScreenShare?.is_sharing);
+  const liveScreen = liveStage?.id.startsWith('screen:') ? liveStage : null;
+  const hasActiveScreenShare = Boolean(isScreenSharing || liveScreen);
+  const canShareScreen = canControlStage && Boolean(navigator.mediaDevices?.getDisplayMedia);
   const hasActiveDocument = Boolean(activeDocument?.is_presenting);
   const hasSharedContent = hasActiveDocument || hasActiveScreenShare;
   const displayedPage = Math.max(1, Number(activeDocument?.page) || 1);
@@ -4069,7 +4096,7 @@ export default function Classroom() {
             onPageChange={changePresentedPage}
             onPublishStageFrame={publishStageFrame}
             remoteStageFrame={remoteStageFrame}
-            liveStage={liveStage}
+            liveStage={liveStage?.id.startsWith('screen:') ? null : liveStage}
             isVideoPresenter={isVideoPresenter}
             onStageTracks={setStageTracks}
             onStageFileReady={finishLiveStage}
@@ -4348,26 +4375,58 @@ export default function Classroom() {
               ) : hasActiveScreenShare ? (
                 <div className="w-full h-full flex items-center justify-center relative">
                   {isScreenSharing ? (
-                    <video
-                      ref={screenVideoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="w-full h-full object-contain rounded-lg"
-                    />
+                    // No preview of your own screen: it would repeat itself inside itself
+                    <div className="text-center space-y-3 px-4">
+                      <div className="w-16 h-16 rounded-full bg-emerald-600/20 text-emerald-400 flex items-center justify-center mx-auto">
+                        <ScreenShare className="w-8 h-8" />
+                      </div>
+                      <p className="text-white text-base sm:text-lg font-bold">أنت تشارك شاشتك مع الطلاب</p>
+                      <p className="text-slate-400 text-xs sm:text-sm">
+                        الطلاب يشاهدون شاشتك الآن. انتقل إلى النافذة التي تريد عرضها.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => stopScreenShare()}
+                        className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <ScreenShareOff className="w-4 h-4" />
+                        <span>إيقاف المشاركة</span>
+                      </button>
+                    </div>
                   ) : (
-                    <video
-                      ref={remoteScreenVideoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      controls
-                      className="w-full h-full object-contain rounded-lg"
+                    <StudentStageVideo
+                      fileUrl=""
+                      liveStage={liveScreen}
+                      sync={videoSyncState}
+                      muted={screenMuted}
+                      onNeedMute={() => setScreenMuted(true)}
+                      className="w-full h-full object-contain rounded-lg bg-black"
                     />
                   )}
-                  <span className="absolute top-2 right-2 bg-emerald-600/90 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold">
-                    مشاركة الشاشة نشطة (HD)
-                  </span>
+                  <div className="absolute top-2 right-2 flex items-center gap-2">
+                    <span className="bg-emerald-600/90 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold">
+                      {isScreenSharing ? 'أنت تشارك شاشتك الآن' : 'مشاركة الشاشة'}
+                    </span>
+                    {isScreenSharing ? (
+                      <button
+                        type="button"
+                        onClick={() => stopScreenShare()}
+                        className="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ScreenShareOff className="w-3.5 h-3.5" />
+                        <span>إيقاف المشاركة</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setScreenMuted((prev) => !prev)}
+                        className="bg-slate-900/85 hover:bg-slate-800 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {screenMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                        <span>{screenMuted ? 'تشغيل الصوت' : 'كتم الصوت'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 !isTimerRunning && (
@@ -4394,6 +4453,16 @@ export default function Classroom() {
                         <Video className="w-4 h-4" />
                         <span>تشغيل الكاميرا</span>
                       </button>
+                      {canShareScreen && (
+                        <button
+                          type="button"
+                          onClick={startScreenShare}
+                          className="h-10 px-4 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition cursor-pointer"
+                        >
+                          <ScreenShare className="w-4 h-4" />
+                          <span>مشاركة الشاشة</span>
+                        </button>
+                      )}
                       {canControlStage && (
                         <label className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition cursor-pointer">
                           <Upload className="w-4 h-4" />
@@ -4813,6 +4882,20 @@ export default function Classroom() {
           >
             {isVideoOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
           </button>
+          {canShareScreen && (
+            <button
+              type="button"
+              onClick={() => (isScreenSharing ? stopScreenShare() : startScreenShare())}
+              title={isScreenSharing ? 'إيقاف مشاركة الشاشة' : 'مشاركة الشاشة'}
+              className={`hidden sm:flex w-11 h-11 rounded-full items-center justify-center transition cursor-pointer ${
+                isScreenSharing
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-slate-200/80 hover:bg-slate-300/80 text-slate-800'
+              }`}
+            >
+              {isScreenSharing ? <ScreenShareOff className="w-5 h-5" /> : <ScreenShare className="w-5 h-5" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleLeaveRoom}
