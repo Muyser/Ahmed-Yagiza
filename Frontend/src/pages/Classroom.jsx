@@ -3945,7 +3945,8 @@ export default function Classroom() {
       <div className="absolute inset-0 flex flex-col bg-[#060a14] rounded-2xl border border-[#252b38] overflow-hidden">
         <div className="bg-[#0d1322] border-b border-[#1e2638] px-2 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100 shrink-0">
           <div className="flex items-center gap-2">
-            {hasPagination ? (
+            {/* Only the admin or trainer moves between pages; students just follow */}
+            {!canControlStage ? null : hasPagination ? (
               <div className="flex items-center gap-1.5 bg-[#151d30] border border-[#27324a] rounded-full px-2.5 py-1">
                 <button
                   type="button"
