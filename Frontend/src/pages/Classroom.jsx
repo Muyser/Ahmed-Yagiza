@@ -2164,6 +2164,8 @@ export default function Classroom() {
   const [loading, setLoading] = useState(false);
   const [session, setSession] = useState(location.state?.session || null);
   const [roomCodeInput, setRoomCodeInput] = useState(location.state?.studentRoomKey || '');
+  // Set when the server says the session's time is over: the room is closed for good
+  const [roomClosedMessage, setRoomClosedMessage] = useState('');
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [userRole, setUserRole] = useState(currentUser.role);
   const [hasFullAccess, setHasFullAccess] = useState(false);
@@ -3209,7 +3211,11 @@ export default function Classroom() {
         body: JSON.stringify({ room_code: codeToSend })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || 'فشل الانضمام إلى القاعة');
+      if (!res.ok) {
+        const joinError = new Error(data.message || 'فشل الانضمام إلى القاعة');
+        joinError.code = data.code || (res.status === 410 ? 'SESSION_ENDED' : '');
+        throw joinError;
+      }
       const joinedSession = data.session || data.data || session;
       setSession(joinedSession);
       const serverHostAccess =
@@ -3226,7 +3232,11 @@ export default function Classroom() {
       emitMediaState(false, false);
       notify({ title: 'تم الدخول بنجاح', description: 'أهلاً بك في قاعة التدريب المباشر' });
     } catch (err) {
-      notify({ title: 'خطأ في المصادقة', description: err.message, variant: 'destructive' });
+      if (err.code === 'SESSION_ENDED') {
+        setRoomClosedMessage(err.message);
+      } else {
+        notify({ title: 'خطأ في المصادقة', description: err.message, variant: 'destructive' });
+      }
     } finally {
       setLoading(false);
     }
@@ -3234,10 +3244,10 @@ export default function Classroom() {
 
   useEffect(() => {
     const initialPin = location.state?.studentRoomKey;
-    if (initialPin && !isAuthorized && id) {
+    if (initialPin && !isAuthorized && id && !roomClosedMessage) {
       handleJoinRoom(null, initialPin);
     }
-  }, [id, isAuthorized, location.state, handleJoinRoom]);
+  }, [id, isAuthorized, location.state, handleJoinRoom, roomClosedMessage]);
 
   useEffect(() => {
     if (!isVideoOn || !mediaStreamRef.current) return;
@@ -4080,6 +4090,13 @@ export default function Classroom() {
           <div className="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
             <ShieldCheck className="w-7 h-7" />
           </div>
+          {roomClosedMessage ? (
+            <div role="alert" className="text-center space-y-2">
+              <h2 className="text-lg font-extrabold text-slate-900">انتهت هذه الجلسة</h2>
+              <p className="text-sm text-slate-600 leading-relaxed">{roomClosedMessage}</p>
+            </div>
+          ) : (
+          <>
           <div className="text-center space-y-2">
             <h2 className="text-lg font-extrabold text-slate-900">بوابة الدخول إلى MeetHub</h2>
             <p className="text-xs text-slate-500">أدخل رمز الدخول (PIN Code) للانضمام إلى الجلسة المباشرة.</p>
@@ -4101,6 +4118,8 @@ export default function Classroom() {
               دخول القاعة الآن
             </Button>
           </form>
+          </>
+          )}
           <Button variant="ghost" onClick={() => navigate(-1)} className="w-full text-xs text-slate-500">
             العودة للخلف
           </Button>
@@ -4193,6 +4212,12 @@ export default function Classroom() {
   const isRotated = isPhoneFullscreen && isPortrait && rotateSideways;
   const showSideBySide =
     isContentFullscreen && hostCameras.length > 0 && hasSharedContent && (!isPhoneFullscreen || !isPortrait || isRotated);
+  // Face beside a file (computer, or full screen): the file gets 65%, the face 35%.
+  // The "enlarge trainer" button still makes the face bigger outside full screen.
+  const isFaceBesideFile =
+    hostCameras.length > 0 && hasSharedContent && (showSideBySide || (!isContentFullscreen && !isSmallScreen));
+  const faceEnlarged = spotlightMode && !isContentFullscreen;
+  const splitFileLarge = isFaceBesideFile && !faceEnlarged;
   const stageFullscreenStyle = !isContentFullscreen
     ? undefined
     : isRotated
@@ -4637,12 +4662,12 @@ export default function Classroom() {
                 ? 'min-h-[480px]'
                 : 'min-h-[320px] lg:min-h-[460px]'
             } lg:flex-none lg:h-[calc(100vh-160px)] bg-[#16181c] rounded-2xl border border-slate-800/80 relative overflow-hidden flex flex-col p-1.5 sm:p-2.5 gap-1.5 sm:gap-2.5 ${
-              isContentFullscreen ? '!rounded-none !border-0' : ''
+              isContentFullscreen ? '!rounded-none !border-0 !p-0 !gap-1' : ''
             }`}
           >
             {/* Large screens and full screen: camera and document side by side. Small screens: stacked */}
             <div
-              className={`flex-1 min-h-0 w-full flex gap-1.5 sm:gap-2.5 ${
+              className={`flex-1 min-h-0 w-full flex ${isContentFullscreen ? 'gap-1' : 'gap-1.5 sm:gap-2.5'} ${
                 showSideBySide
                   ? 'flex-row'
                   : isContentFullscreen
@@ -4659,7 +4684,7 @@ export default function Classroom() {
                     ? 'grid-cols-2 lg:grid-cols-1'
                     : 'grid-cols-2'
                 }`}
-                style={{ flexGrow: spotlightMode && !isPhoneFullscreen ? 2 : 1 }}
+                style={{ flexGrow: splitFileLarge ? 35 : faceEnlarged ? 2 : 1 }}
               >
                 {hostCameras.map((camTile) => renderCameraCard(camTile))}
               </section>
@@ -4667,6 +4692,7 @@ export default function Classroom() {
 
             {(hasSharedContent || hostCameras.length === 0) && (
             <div
+              style={splitFileLarge ? { flexGrow: 65 } : undefined}
               onDoubleClick={canWatchFullscreen ? toggleContentFullscreen : undefined}
               className={`flex-1 basis-0 min-w-0 flex items-center justify-center rounded-xl relative overflow-hidden ${
                 hasActiveDocument || hasActiveScreenShare
