@@ -75,24 +75,22 @@ document.documentElement.dir = "rtl";
 document.documentElement.lang = "ar";
 
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, isLoadingPublicSettings, authError, navigateToLogin } =
-    useAuth();
+  const { isLoadingAuth, isLoadingPublicSettings, authError } = useAuth();
 
   if (isLoadingPublicSettings || isLoadingAuth) {
     return (
-      <div className="fixed inset-0 flex items-center justify-center">
-        <div className="w-8 h-8 border-4 border-slate-200 border-t-slate-800 rounded-full animate-spin"></div>
+      <div className="fixed inset-0 flex items-center justify-center bg-background">
+        <div className="w-8 h-8 border-4 border-border border-t-primary rounded-full animate-spin" />
       </div>
     );
   }
 
-  if (authError) {
-    if (authError.type === "user_not_registered") {
-      return <UserNotRegisteredError />;
-    } else if (authError.type === "auth_required") {
-      navigateToLogin();
-      return null;
-    }
+  if (authError?.type === "user_not_registered") {
+    return <UserNotRegisteredError />;
+  }
+
+  if (authError?.type === "auth_required") {
+    return <Navigate to="/login" replace />;
   }
 
   return (
@@ -118,14 +116,19 @@ const AuthenticatedApp = () => {
             />
           }
         >
-          <Route path="/student/dashboard" element={<StudentDashboard />} />
-          <Route path="/student/courses" element={<StudentCourses />} />
-          <Route path="/student/programs" element={<StudentPrograms />} />
-          <Route path="/student/classroom" element={<StudentClassroomEntry />} />
-          <Route
-            path="/student/classroom/:enrollmentId"
-            element={<StudentClassroom />}
-          />
+          <Route element={<RoleGate allow={["student"]} />}>
+            <Route path="/student/dashboard" element={<StudentDashboard />} />
+            <Route path="/student/courses" element={<StudentCourses />} />
+            <Route path="/student/programs" element={<StudentPrograms />} />
+            <Route
+              path="/student/classroom"
+              element={<StudentClassroomEntry />}
+            />
+            <Route
+              path="/student/classroom/:enrollmentId"
+              element={<StudentClassroom />}
+            />
+          </Route>
         </Route>
       </Route>
 

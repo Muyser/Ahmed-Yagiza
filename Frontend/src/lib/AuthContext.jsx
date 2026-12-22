@@ -1,6 +1,39 @@
-import React, { createContext, useState, useContext, useEffect } from 'react';
+import React, { createContext, useState, useContext, useEffect, useCallback } from 'react';
+import { queryClientInstance } from '@/lib/query-client';
 
-const AuthContext = createContext();
+const AuthContext = createContext(null);
+
+function readUserFromStorage() {
+  for (const key of ['user', 'userInfo']) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed.user && typeof parsed.user === 'object' ? parsed.user : parsed;
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return null;
+}
+
+function readTokenFromStorage() {
+  try {
+    const rawInfo = localStorage.getItem('userInfo');
+    const parsedInfo = rawInfo ? JSON.parse(rawInfo) : null;
+    return (
+      localStorage.getItem('token') ||
+      localStorage.getItem('authToken') ||
+      parsedInfo?.token ||
+      parsedInfo?.accessToken ||
+      ''
+    );
+  } catch {
+    return localStorage.getItem('token') || localStorage.getItem('authToken') || '';
+  }
+}
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);
@@ -9,27 +42,23 @@ export const AuthProvider = ({ children }) => {
   const [authChecked, setAuthChecked] = useState(false);
   const [authError, setAuthError] = useState(null);
 
-  useEffect(() => {
-    checkUserAuth();
-  }, []);
-
-  const checkUserAuth = () => {
+  const checkUserAuth = useCallback(() => {
     try {
       setIsLoadingAuth(true);
       setAuthError(null);
 
-      const token = localStorage.getItem("token");
-      const storedUser = localStorage.getItem("user");
+      const token = readTokenFromStorage();
+      const storedUser = readUserFromStorage();
 
       if (token && storedUser) {
-        setUser(JSON.parse(storedUser));
+        setUser(storedUser);
         setIsAuthenticated(true);
       } else {
         setUser(null);
         setIsAuthenticated(false);
       }
     } catch (error) {
-      console.error("Auth check failed:", error);
+      console.error('Auth check failed:', error);
       setUser(null);
       setIsAuthenticated(false);
       setAuthError({ type: 'auth_required', message: 'Failed to restore session' });
@@ -37,15 +66,41 @@ export const AuthProvider = ({ children }) => {
       setIsLoadingAuth(false);
       setAuthChecked(true);
     }
-  };
+  }, []);
 
-  const logout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
+  useEffect(() => {
+    checkUserAuth();
+    const onStorage = () => checkUserAuth();
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [checkUserAuth]);
+
+  const setSession = useCallback(({ token, user: nextUser }) => {
+    const cleanToken = token || '';
+    const cleanUser = nextUser || {};
+    localStorage.setItem('token', cleanToken);
+    localStorage.setItem('user', JSON.stringify(cleanUser));
+    localStorage.setItem('userInfo', JSON.stringify({ ...cleanUser, token: cleanToken }));
+    setUser(cleanUser);
+    setIsAuthenticated(Boolean(cleanToken));
+    setAuthError(null);
+  }, []);
+
+  const logout = useCallback(() => {
+    localStorage.removeItem('token');
+    localStorage.removeItem('authToken');
+    localStorage.removeItem('user');
+    localStorage.removeItem('userInfo');
+    queryClientInstance.clear();
     setUser(null);
     setIsAuthenticated(false);
-    window.location.href = "/login";
-  };
+    setAuthError(null);
+    window.location.replace('/login');
+  }, []);
+
+  const navigateToLogin = useCallback(() => {
+    window.location.replace('/login');
+  }, []);
 
   return (
     <AuthContext.Provider
@@ -53,10 +108,13 @@ export const AuthProvider = ({ children }) => {
         user,
         isAuthenticated,
         isLoadingAuth,
+        isLoadingPublicSettings: false,
         authChecked,
         authError,
+        setSession,
         logout,
         checkUserAuth,
+        navigateToLogin,
       }}
     >
       {children}
