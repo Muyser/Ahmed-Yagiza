@@ -40,9 +40,12 @@ const programSchema = new mongoose.Schema(
     // التحكم في فتح أو إغلاق التسجيل
     is_registration_open: { type: Boolean, default: true },
 
+    // برامج المدير: منشور / غير_منشور
+    // برامج المدرب: قيد_الانتظار ← منشور (معتمد وظاهر للطلاب) / مرفوض (غير معتمد)
+    // (معتمد) قيمة قديمة يتم التعامل معها للتوافق مع البيانات السابقة
     status: {
       type: String,
-      enum: ['مسودة', 'قيد_الانتظار', 'معتمد', 'منشور', 'مرفوض'],
+      enum: ['مسودة', 'قيد_الانتظار', 'معتمد', 'منشور', 'غير_منشور', 'مرفوض'],
       default: 'قيد_الانتظار',
     },
     trainer_id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },

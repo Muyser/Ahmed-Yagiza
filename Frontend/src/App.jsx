@@ -19,7 +19,7 @@ import Register from "./pages/Register";
 import ForgotPassword from "./pages/ForgotPassword";
 import ResetPassword from "./pages/ResetPassword";
 
-// الموقع العام (حسب مسار مجلد public الذي أرفقته)
+// الموقع العام + تجربة الطالب بنمط Udemy
 import SiteLayout from "@/components/site/SiteLayout";
 import Landing from "./pages/Landing";
 import AboutPage from "./pages/public/AboutPage";
@@ -36,7 +36,6 @@ import ContactPage from "./pages/public/ContactPage";
 // لوحات التحكم والصفحات الأخرى
 import AppLayout from "@/components/layout/AppLayout";
 import RoleGate from "@/components/layout/RoleGate";
-import Home from "./pages/Home";
 import Classroom from "./pages/Classroom";
 import TrainerRegister from "./pages/trainer/TrainerRegister";
 import TrainerDashboard from "./pages/trainer/TrainerDashboard";
@@ -57,7 +56,7 @@ import StudentClassroom from "./pages/student/StudentClassroom";
 import StudentClassroomEntry from "./pages/student/StudentClassroomEntry";
 import StudentPrograms from "./pages/student/StudentPrograms";
 
-// لوحات المشرف (Admin)
+// لوحات المشرف (Admin) - بدون تغيير
 import AdminHome from "./pages/admin/AdminHome";
 import AdminUsers from "./pages/admin/AdminUsers";
 import AdminTrainers from "./pages/admin/AdminTrainers";
@@ -98,7 +97,7 @@ const AuthenticatedApp = () => {
 
   return (
     <Routes>
-      {/* الموقع العام */}
+      {/* الموقع العام + صفحات الطالب بنمط Udemy (نفس الهيدر والتنقل بعد تسجيل الدخول) */}
       <Route element={<SiteLayout />}>
         <Route path="/" element={<Landing />} />
         <Route path="/about" element={<AboutPage />} />
@@ -111,6 +110,23 @@ const AuthenticatedApp = () => {
         <Route path="/live" element={<LivePage />} />
         <Route path="/gallery" element={<GalleryPage />} />
         <Route path="/contact" element={<ContactPage />} />
+
+        <Route
+          element={
+            <ProtectedRoute
+              unauthenticatedElement={<Navigate to="/login" replace />}
+            />
+          }
+        >
+          <Route path="/student/dashboard" element={<StudentDashboard />} />
+          <Route path="/student/courses" element={<StudentCourses />} />
+          <Route path="/student/programs" element={<StudentPrograms />} />
+          <Route path="/student/classroom" element={<StudentClassroomEntry />} />
+          <Route
+            path="/student/classroom/:enrollmentId"
+            element={<StudentClassroom />}
+          />
+        </Route>
       </Route>
 
       {/* صفحات الدخول */}
@@ -119,7 +135,7 @@ const AuthenticatedApp = () => {
       <Route path="/forgot-password" element={<ForgotPassword />} />
       <Route path="/reset-password" element={<ResetPassword />} />
 
-      {/* الصفحات المحمية */}
+      {/* الصفحات المحمية (المدرب والمشرف والقاعة المباشرة) */}
       <Route
         element={
           <ProtectedRoute
@@ -130,18 +146,6 @@ const AuthenticatedApp = () => {
         <Route path="/post-login" element={<PostLogin />} />
         <Route path="/trainer/register" element={<TrainerRegister />} />
         <Route path="/classroom/:id" element={<Classroom />} />
-
-        {/* لوحة تحكم الطالب */}
-        <Route element={<AppLayout />}>
-          <Route path="/student/dashboard" element={<StudentDashboard />} />
-          <Route path="/student/courses" element={<StudentCourses />} />
-          <Route path="/student/programs" element={<StudentPrograms />} />
-          <Route path="/student/classroom" element={<StudentClassroomEntry />} />
-          <Route
-            path="/student/classroom/:enrollmentId"
-            element={<StudentClassroom />}
-          />
-        </Route>
 
         {/* لوحة تحكم المشرف (Admin) */}
         <Route element={<RoleGate allow={["admin"]} />}>

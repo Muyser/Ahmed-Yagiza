@@ -5,7 +5,7 @@ import Sidebar from './Sidebar';
 import MobileBar from './MobileBar';
 import PendingAccess from './PendingAccess';
 import ErrorBoundary from '@/components/shared/ErrorBoundary';
-import { ADMIN_NAV, TRAINER_NAV, USER_NAV } from './navItems'; 
+import { ADMIN_NAV, TRAINER_NAV, USER_NAV } from './navItems';
 
 export default function AppLayout() {
   const { isAdmin, isTrainer, trainer, isLoading } = useRole();
@@ -38,7 +38,7 @@ export default function AppLayout() {
     }
   }
 
-  // تحديد القائمة الجانبية بناءً على دور المستخدم
+  // تحديد القائمة الجانبية بناءً على دور المستخدم (Admin / Trainer فقط)
   let navItems = USER_NAV;
   if (isAdmin) {
     navItems = ADMIN_NAV;

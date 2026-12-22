@@ -1,24 +1,12 @@
 import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  UserPlus,
-  Mail,
-  Lock,
-  User,
-  Loader2,
-  GraduationCap,
-  Presentation,
-  ArrowRight,
-  Check,
-  Briefcase,
-  Award,
-  Phone,
-  Linkedin,
-  Upload,
+  UserPlus, Mail, Lock, User, Loader2, GraduationCap, Presentation, ArrowRight, ArrowLeft, Check,
+  Briefcase, Award, Phone, Linkedin, Camera, Eye, EyeOff, AlertCircle, X,
 } from "lucide-react";
 import AuthLayout from "@/components/AuthLayout";
 import { safeReturnTo } from "@/lib/authReturnTo";
@@ -38,13 +26,83 @@ const ROLES = [
   },
 ];
 
+const MIN_PASSWORD = 6;
+const MAX_AVATAR_MB = 5;
+
+// The backend answers in English; show a clear Arabic message
+const toArabicError = (msg = "") => {
+  const m = String(msg).toLowerCase();
+  if (m.includes("already exists")) return "يوجد حساب مسجل بهذا البريد الإلكتروني. سجّل الدخول أو استخدم بريداً آخر.";
+  if (m.includes("email and password")) return "البريد الإلكتروني وكلمة المرور مطلوبان.";
+  if (m.includes("full name")) return "الاسم الكامل مطلوب.";
+  if (m.includes("specialty")) return "مجال التخصص مطلوب.";
+  if (m.includes("bio")) return "النبذة التعريفية مطلوبة.";
+  if (m.includes("years of experience")) return "يرجى إدخال سنوات الخبرة بشكل صحيح.";
+  if (m.includes("failed to fetch") || m.includes("networkerror")) return "تعذر الاتصال بالخادم. تحقق من اتصالك ثم حاول مجدداً.";
+  return msg || "فشل إنشاء الحساب";
+};
+
+const passwordStrength = (pw) => {
+  if (!pw) return null;
+  let score = 0;
+  if (pw.length >= MIN_PASSWORD) score++;
+  if (pw.length >= 10) score++;
+  if (/[A-Za-z]/.test(pw) && /\d/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  if (pw.length < MIN_PASSWORD) return { level: 0, label: "قصيرة جداً", cls: "bg-rose-500", text: "text-rose-600" };
+  if (score <= 1) return { level: 1, label: "ضعيفة", cls: "bg-amber-500", text: "text-amber-700" };
+  if (score === 2) return { level: 2, label: "متوسطة", cls: "bg-sky-500", text: "text-sky-700" };
+  return { level: 3, label: "قوية", cls: "bg-emerald-500", text: "text-emerald-700" };
+};
+
+const inputCls =
+  "pr-10 h-12 rounded-xl border border-border/70 bg-secondary/40 focus-visible:bg-card focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:border-primary/50 text-sm";
+const areaCls =
+  "rounded-xl border border-border/70 bg-secondary/40 focus-visible:bg-card focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:border-primary/50 text-sm leading-relaxed";
+
+function FieldIcon({ icon: Icon }) {
+  return <Icon className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />;
+}
+
+function Steps({ step }) {
+  const items = ["نوع الحساب", "بياناتك"];
+  const current = step === "select-role" ? 0 : 1;
+  return (
+    <ol className="flex items-center gap-2 mb-6" aria-label="خطوات إنشاء الحساب">
+      {items.map((label, i) => {
+        const done = i < current;
+        const active = i === current;
+        return (
+          <li key={label} className="flex items-center gap-2 flex-1">
+            <span
+              className={`w-7 h-7 rounded-full text-xs font-extrabold flex items-center justify-center shrink-0 ${
+                done ? "bg-emerald-500 text-white" : active ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"
+              }`}
+            >
+              {done ? <Check className="w-4 h-4" /> : i + 1}
+            </span>
+            <span className={`text-xs font-bold ${active ? "text-foreground" : "text-muted-foreground"}`}>{label}</span>
+            {i < items.length - 1 && <span className={`flex-1 h-0.5 rounded-full ${done ? "bg-emerald-500" : "bg-border"}`} />}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 export default function Register() {
-  const [step, setStep] = useState("select-role"); // "select-role" | "form"
-  const [role, setRole] = useState("");
+  const [searchParams] = useSearchParams();
+  const roleFromLink = ROLES.some((r) => r.value === searchParams.get("role")) ? searchParams.get("role") : "";
+
+  // A link with ?role=student|trainer skips straight to the form
+  const [step, setStep] = useState(roleFromLink ? "form" : "select-role");
+  const [role, setRole] = useState(roleFromLink);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [confirmTouched, setConfirmTouched] = useState(false);
 
   // حقول إضافية خاصة بالمدرب
   const [specialty, setSpecialty] = useState("");
@@ -76,15 +134,28 @@ export default function Register() {
 
   const handleAvatarChange = (e) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     if (!file.type.startsWith("image/")) {
       setError("يرجى اختيار ملف صورة صالح للصورة الشخصية");
+      return;
+    }
+    if (file.size > MAX_AVATAR_MB * 1024 * 1024) {
+      setError(`حجم الصورة يجب ألا يتجاوز ${MAX_AVATAR_MB} MB`);
       return;
     }
     setError("");
     setAvatarFile(file);
     setAvatarPreview(URL.createObjectURL(file));
   };
+
+  const removeAvatar = () => {
+    setAvatarFile(null);
+    setAvatarPreview("");
+  };
+
+  const strength = passwordStrength(password);
+  const mismatch = confirmTouched && confirmPassword && password !== confirmPassword;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -96,7 +167,13 @@ export default function Register() {
       return;
     }
 
+    if (password.length < MIN_PASSWORD) {
+      setError(`كلمة المرور يجب أن تكون ${MIN_PASSWORD} أحرف على الأقل`);
+      return;
+    }
+
     if (password !== confirmPassword) {
+      setConfirmTouched(true);
       setError("كلمتا المرور غير متطابقتين");
       return;
     }
@@ -108,16 +185,12 @@ export default function Register() {
         setError("يرجى إدخال مجال التخصص للمدرب");
         return;
       }
-      if (!bio.trim()) {
-        setError("يرجى كتابة نبذة تعريفية عنك كمدرب");
+      if (yearsOfExperience === "" || Number.isNaN(parsedExp) || parsedExp < 0) {
+        setError("يرجى إدخال سنوات الخبرة بشكل صحيح");
         return;
       }
-      if (
-        yearsOfExperience === "" ||
-        Number.isNaN(parsedExp) ||
-        parsedExp < 0
-      ) {
-        setError("يرجى إدخال سنوات الخبرة بشكل صحيح");
+      if (!bio.trim()) {
+        setError("يرجى كتابة نبذة تعريفية عنك كمدرب");
         return;
       }
     }
@@ -150,9 +223,7 @@ export default function Register() {
       } else {
         response = await fetch(`${apiUrl}/auth/register`, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             full_name: fullName.trim(),
             email: email.trim(),
@@ -162,28 +233,27 @@ export default function Register() {
         });
       }
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(data.message || "فشل إنشاء الحساب");
       }
 
       const returnUrl = safeReturnTo();
-      const loginPath =
-        "/login" + (returnUrl !== "/" ? "?returnTo=" + encodeURIComponent(returnUrl) : "");
+      const loginPath = "/login" + (returnUrl !== "/" ? "?returnTo=" + encodeURIComponent(returnUrl) : "");
 
       navigate(loginPath, {
         state: { message: "تم إنشاء الحساب بنجاح! يمكنك تسجيل الدخول الآن." },
       });
     } catch (err) {
-      setError(err.message || "فشل إنشاء الحساب");
+      setError(toArabicError(err.message));
+      window.scrollTo({ top: 0, behavior: "smooth" });
     } finally {
       setLoading(false);
     }
   };
 
-  const loginLink =
-    "/login" + (safeReturnTo() !== "/" ? "?returnTo=" + encodeURIComponent(safeReturnTo()) : "");
+  const loginLink = "/login" + (safeReturnTo() !== "/" ? "?returnTo=" + encodeURIComponent(safeReturnTo()) : "");
 
   const activeRoleObj = ROLES.find((r) => r.value === role);
   const isTrainer = role === "trainer";
@@ -191,348 +261,351 @@ export default function Register() {
   return (
     <AuthLayout
       icon={UserPlus}
-      title={step === "select-role" ? "اختر نوع الحساب للبدء" : "إنشاء حساب جديد"}
+      title={step === "select-role" ? "أنشئ حسابك" : `حساب ${activeRoleObj?.label || ""} جديد`}
       subtitle={
         step === "select-role"
-          ? "حدد ما إذا كنت ستسجل كطالب أو مدرب للمتابعة"
-          : `إنشاء حساب بصفتك: ${activeRoleObj?.label || "طالب"}`
+          ? "اختر نوع الحساب المناسب لك للمتابعة."
+          : isTrainer
+          ? "أكمل بياناتك وملفك المهني ليظهر للطلاب."
+          : "أدخل بياناتك لإنشاء الحساب، ولن يستغرق ذلك دقيقة."
       }
       footer={
         <>
           لديك حساب بالفعل؟{" "}
-          <Link to={loginLink} className="text-primary font-medium hover:underline">
-            تسجيل الدخول
+          <Link to={loginLink} className="text-primary font-bold hover:underline">
+            سجّل الدخول
           </Link>
         </>
       }
     >
-      <div className="max-w-[340px] sm:max-w-none mx-auto w-full">
-        {error && (
-          <div className="mb-4 p-3 rounded-xl bg-destructive/10 text-destructive text-xs sm:text-sm shadow-sm">
-            {error}
-          </div>
-        )}
+      <Steps step={step} />
 
-        {step === "select-role" ? (
-          <div className="space-y-3 sm:space-y-3.5">
-            {ROLES.map(({ value, label, description, icon: Icon }) => {
-              const selected = role === value;
-              return (
-                <button
-                  key={value}
-                  type="button"
-                  onClick={() => handleSelectRole(value)}
-                  className={`w-full text-right p-4 sm:p-5 rounded-2xl transition-all cursor-pointer shadow-md hover:shadow-xl hover:-translate-y-0.5 ${
-                    selected
-                      ? "bg-primary/10 ring-2 ring-primary"
-                      : "bg-secondary/60 hover:bg-secondary/85"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5">
-                    <div className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-primary text-primary-foreground grid place-items-center shrink-0 shadow-sm">
-                      <Icon className="w-5 h-5" />
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-sm sm:text-base text-foreground">
-                          {label}
-                        </span>
-                        {selected && <Check className="w-4 h-4 text-primary shrink-0" />}
-                      </div>
-                      <p className="text-xs text-muted-foreground leading-relaxed mt-1">
-                        {description}
-                      </p>
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div>
-            <div className="flex items-center justify-between gap-2 mb-4">
+      {error && (
+        <div role="alert" className="mb-5 flex items-start gap-2 p-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-sm font-medium">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          {error}
+        </div>
+      )}
+
+      {step === "select-role" ? (
+        <div className="space-y-3" role="radiogroup" aria-label="نوع الحساب">
+          {ROLES.map(({ value, label, description, icon: Icon }) => {
+            const selected = role === value;
+            return (
               <button
+                key={value}
                 type="button"
-                onClick={() => setStep("select-role")}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                role="radio"
+                aria-checked={selected}
+                onClick={() => handleSelectRole(value)}
+                className={`group w-full text-right p-4 sm:p-5 rounded-2xl border-2 transition-all ${
+                  selected ? "border-primary bg-primary/5" : "border-border/70 hover:border-primary/40 hover:bg-secondary/40"
+                }`}
               >
-                <ArrowRight className="w-3.5 h-3.5" />
-                تغيير نوع الحساب
+                <div className="flex items-center gap-4">
+                  <span
+                    className={`h-12 w-12 rounded-xl grid place-items-center shrink-0 transition-colors ${
+                      selected ? "bg-primary text-primary-foreground" : "bg-primary/10 text-primary group-hover:bg-primary group-hover:text-primary-foreground"
+                    }`}
+                  >
+                    <Icon className="w-6 h-6" />
+                  </span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-extrabold text-base text-foreground">{label}</span>
+                    <span className="block text-xs text-muted-foreground leading-relaxed mt-1">{description}</span>
+                  </span>
+                  <ArrowLeft className="w-5 h-5 text-muted-foreground group-hover:text-primary group-hover:-translate-x-1 transition shrink-0" />
+                </div>
               </button>
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-primary/10 text-primary">
-                {activeRoleObj?.label}
-              </span>
-            </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div>
+          <div className="flex items-center justify-between gap-2 mb-5 rounded-xl bg-secondary/50 px-3.5 py-2.5">
+            <span className="inline-flex items-center gap-2 text-sm font-bold text-foreground">
+              {activeRoleObj && <activeRoleObj.icon className="w-4 h-4 text-primary" />}
+              حساب {activeRoleObj?.label}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStep("select-role")}
+              className="inline-flex items-center gap-1 text-xs font-bold text-primary hover:underline"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+              تغيير
+            </button>
+          </div>
 
-            <form onSubmit={handleSubmit} className="space-y-3.5 sm:space-y-4">
-              <div className="space-y-1.5 sm:space-y-2">
-                <Label htmlFor="fullname" className="text-xs sm:text-sm">
-                  الاسم الكامل
-                </Label>
+          <form onSubmit={handleSubmit} className="space-y-5">
+            {/* Account details */}
+            <div className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="fullname" className="text-sm font-bold">الاسم الكامل</Label>
                 <div className="relative">
-                  <User
-                    className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <FieldIcon icon={User} />
                   <Input
                     id="fullname"
                     type="text"
+                    autoComplete="name"
                     autoFocus
                     placeholder="اكتب اسمك الكامل"
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
-                    className="pr-10 h-11 sm:h-12 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
+                    className={inputCls}
                     required
                   />
                 </div>
               </div>
 
-              <div className="space-y-1.5 sm:space-y-2">
-                <Label htmlFor="email" className="text-xs sm:text-sm">
-                  البريد الإلكتروني
-                </Label>
+              <div className="space-y-2">
+                <Label htmlFor="email" className="text-sm font-bold">البريد الإلكتروني</Label>
                 <div className="relative">
-                  <Mail
-                    className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                    aria-hidden="true"
-                  />
+                  <FieldIcon icon={Mail} />
                   <Input
                     id="email"
                     type="email"
+                    dir="ltr"
                     autoComplete="email"
                     placeholder="name@example.com"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    className="pr-10 h-11 sm:h-12 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
+                    className={`${inputCls} text-right placeholder:text-right`}
                     required
                   />
                 </div>
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-3.5">
-                <div className="space-y-1.5 sm:space-y-2">
-                  <Label htmlFor="password" className="text-xs sm:text-sm">
-                    كلمة المرور
-                  </Label>
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="password" className="text-sm font-bold">كلمة المرور</Label>
                   <div className="relative">
-                    <Lock
-                      className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                      aria-hidden="true"
-                    />
+                    <FieldIcon icon={Lock} />
                     <Input
                       id="password"
-                      type="password"
+                      type={showPassword ? "text" : "password"}
                       autoComplete="new-password"
                       placeholder="••••••••"
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      className="pr-10 h-11 sm:h-12 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
+                      className={`${inputCls} pl-11`}
+                      minLength={MIN_PASSWORD}
                       required
                     />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary"
+                      aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
                   </div>
+                  {strength ? (
+                    <div className="space-y-1">
+                      <div className="flex gap-1">
+                        {[1, 2, 3].map((i) => (
+                          <span key={i} className={`h-1 flex-1 rounded-full ${strength.level >= i ? strength.cls : "bg-border"}`} />
+                        ))}
+                      </div>
+                      <p className={`text-[11px] font-bold ${strength.text}`}>قوة كلمة المرور: {strength.label}</p>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">{MIN_PASSWORD} أحرف على الأقل</p>
+                  )}
                 </div>
 
-                <div className="space-y-1.5 sm:space-y-2">
-                  <Label htmlFor="confirm" className="text-xs sm:text-sm">
-                    تأكيد كلمة المرور
-                  </Label>
+                <div className="space-y-2">
+                  <Label htmlFor="confirm" className="text-sm font-bold">تأكيد كلمة المرور</Label>
                   <div className="relative">
-                    <Lock
-                      className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                      aria-hidden="true"
-                    />
+                    <FieldIcon icon={Lock} />
                     <Input
                       id="confirm"
-                      type="password"
+                      type={showPassword ? "text" : "password"}
                       autoComplete="new-password"
                       placeholder="••••••••"
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
-                      className="pr-10 h-11 sm:h-12 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
+                      onBlur={() => setConfirmTouched(true)}
+                      className={`${inputCls} ${mismatch ? "border-rose-300 focus-visible:ring-rose-200" : ""}`}
+                      aria-invalid={mismatch || undefined}
                       required
                     />
+                    {confirmPassword && password === confirmPassword && (
+                      <Check className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-emerald-600" aria-hidden="true" />
+                    )}
                   </div>
+                  {mismatch && <p className="text-[11px] font-bold text-rose-600">كلمتا المرور غير متطابقتين</p>}
                 </div>
               </div>
+            </div>
 
-              {isTrainer && (
-                <div className="space-y-3.5 pt-2 border-t border-border/50">
-                  <div className="text-xs font-bold text-primary">
-                    بيانات ملف المدرب
-                  </div>
+            {isTrainer && (
+              <div className="space-y-4 pt-5 border-t border-border/60">
+                <div>
+                  <h2 className="text-sm font-extrabold text-foreground">الملف المهني</h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">يظهر للطلاب في صفحتك العامة.</p>
+                </div>
 
-                  {/* الصورة الشخصية */}
-                  <div className="flex items-center gap-3 p-3 rounded-xl bg-secondary/40">
+                {/* Photo */}
+                <div className="flex items-center gap-4">
+                  <label htmlFor="avatar" className="relative cursor-pointer group shrink-0">
                     {avatarPreview ? (
-                      <img
-                        src={avatarPreview}
-                        alt="معاينة الصورة الشخصية"
-                        className="w-12 h-12 rounded-xl object-cover shrink-0 border border-border/50"
-                      />
+                      <img src={avatarPreview} alt="معاينة الصورة الشخصية" className="w-20 h-20 rounded-full object-cover border-2 border-border" />
                     ) : (
-                      <div className="w-12 h-12 rounded-xl bg-primary/15 text-primary font-extrabold text-sm flex items-center justify-center shrink-0">
-                        {(fullName || "م").charAt(0)}
-                      </div>
+                      <span className="w-20 h-20 rounded-full bg-primary/10 text-primary font-extrabold text-2xl flex items-center justify-center border-2 border-dashed border-primary/30">
+                        {(fullName.trim() || "م").charAt(0)}
+                      </span>
                     )}
-                    <div className="flex-1 min-w-0 space-y-1">
-                      <Label htmlFor="avatar" className="text-xs font-medium block">
-                        الصورة الشخصية للمدرب
-                      </Label>
-                      <label
-                        htmlFor="avatar"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-card text-xs font-semibold text-foreground hover:bg-accent cursor-pointer transition-colors shadow-sm"
-                      >
-                        <Upload className="w-3.5 h-3.5 text-primary shrink-0" />
-                        <span className="truncate">
-                          {avatarFile ? avatarFile.name : "اختر صورة شخصية"}
-                        </span>
-                      </label>
-                      <input
-                        id="avatar"
-                        type="file"
-                        accept="image/*"
-                        onChange={handleAvatarChange}
-                        className="hidden"
+                    <span className="absolute -bottom-0.5 -left-0.5 w-8 h-8 rounded-full bg-primary text-primary-foreground border-2 border-card flex items-center justify-center group-hover:scale-110 transition">
+                      <Camera className="w-4 h-4" />
+                    </span>
+                  </label>
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-bold text-foreground">الصورة الشخصية</p>
+                    <p className="text-xs text-muted-foreground">صورة واضحة للوجه تزيد ثقة الطلاب. حتى {MAX_AVATAR_MB} MB.</p>
+                    {avatarFile && (
+                      <button type="button" onClick={removeAvatar} className="inline-flex items-center gap-1 text-xs font-bold text-rose-600 hover:underline">
+                        <X className="w-3 h-3" /> إزالة الصورة
+                      </button>
+                    )}
+                  </div>
+                  <input id="avatar" type="file" accept="image/*" onChange={handleAvatarChange} className="hidden" />
+                </div>
+
+                <div className="grid sm:grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label htmlFor="specialty" className="text-sm font-bold">
+                      مجال التخصص <span className="text-rose-500">*</span>
+                    </Label>
+                    <div className="relative">
+                      <FieldIcon icon={Briefcase} />
+                      <Input
+                        id="specialty"
+                        type="text"
+                        placeholder="مثال: القيادة، تطوير الويب"
+                        value={specialty}
+                        onChange={(e) => setSpecialty(e.target.value)}
+                        className={inputCls}
+                        required
                       />
                     </div>
                   </div>
 
-                  <div className="grid sm:grid-cols-2 gap-3.5">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="specialty" className="text-xs sm:text-sm">
-                        مجال التخصص *
-                      </Label>
-                      <div className="relative">
-                        <Briefcase
-                          className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <Input
-                          id="specialty"
-                          type="text"
-                          placeholder="مثال: تطوير الويب، الذكاء الاصطناعي"
-                          value={specialty}
-                          onChange={(e) => setSpecialty(e.target.value)}
-                          className="pr-10 h-11 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                          required
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="years_of_experience" className="text-xs sm:text-sm">
-                        سنوات الخبرة *
-                      </Label>
-                      <div className="relative">
-                        <Award
-                          className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <Input
-                          id="years_of_experience"
-                          type="number"
-                          min={0}
-                          placeholder="مثال: 3"
-                          value={yearsOfExperience}
-                          onChange={(e) => setYearsOfExperience(e.target.value)}
-                          className="pr-10 h-11 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                          required
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid sm:grid-cols-2 gap-3.5">
-                    <div className="space-y-1.5">
-                      <Label htmlFor="phone" className="text-xs sm:text-sm">
-                        رقم الهاتف
-                      </Label>
-                      <div className="relative">
-                        <Phone
-                          className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <Input
-                          id="phone"
-                          type="tel"
-                          placeholder="+250 788 000 000"
-                          value={phone}
-                          onChange={(e) => setPhone(e.target.value)}
-                          className="pr-10 h-11 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <Label htmlFor="linkedin_url" className="text-xs sm:text-sm">
-                        رابط LinkedIn
-                      </Label>
-                      <div className="relative">
-                        <Linkedin
-                          className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <Input
-                          id="linkedin_url"
-                          type="url"
-                          placeholder="https://linkedin.com/in/username"
-                          value={linkedinUrl}
-                          onChange={(e) => setLinkedinUrl(e.target.value)}
-                          className="pr-10 h-11 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <Label htmlFor="bio" className="text-xs sm:text-sm">
-                      نبذة تعريفية عنك *
+                  <div className="space-y-2">
+                    <Label htmlFor="years_of_experience" className="text-sm font-bold">
+                      سنوات الخبرة <span className="text-rose-500">*</span>
                     </Label>
-                    <Textarea
-                      id="bio"
-                      rows={3}
-                      placeholder="نبذة مختصرة عن خلفيتك وما تقدمه للمتدربين..."
-                      value={bio}
-                      onChange={(e) => setBio(e.target.value)}
-                      className="rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                      required
-                    />
+                    <div className="relative">
+                      <FieldIcon icon={Award} />
+                      <Input
+                        id="years_of_experience"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        max={60}
+                        placeholder="مثال: 3"
+                        value={yearsOfExperience}
+                        onChange={(e) => setYearsOfExperience(e.target.value)}
+                        className={inputCls}
+                        required
+                      />
+                    </div>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <Label htmlFor="experience_details" className="text-xs sm:text-sm">
-                      تفاصيل الخبرة والمشاريع السابقة
+                  <div className="space-y-2">
+                    <Label htmlFor="phone" className="text-sm font-bold">
+                      رقم الهاتف <span className="text-muted-foreground font-normal text-xs">(اختياري)</span>
                     </Label>
-                    <Textarea
-                      id="experience_details"
-                      rows={3}
-                      placeholder="اذكر أبرز خبراتك التدريبية أو العملية والمشاريع التي عملت عليها..."
-                      value={experienceDetails}
-                      onChange={(e) => setExperienceDetails(e.target.value)}
-                      className="rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                    />
+                    <div className="relative">
+                      <FieldIcon icon={Phone} />
+                      <Input
+                        id="phone"
+                        type="tel"
+                        dir="ltr"
+                        autoComplete="tel"
+                        placeholder="+250 788 000 000"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        className={`${inputCls} text-right placeholder:text-right`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label htmlFor="linkedin_url" className="text-sm font-bold">
+                      رابط LinkedIn <span className="text-muted-foreground font-normal text-xs">(اختياري)</span>
+                    </Label>
+                    <div className="relative">
+                      <FieldIcon icon={Linkedin} />
+                      <Input
+                        id="linkedin_url"
+                        type="url"
+                        dir="ltr"
+                        placeholder="https://linkedin.com/in/username"
+                        value={linkedinUrl}
+                        onChange={(e) => setLinkedinUrl(e.target.value)}
+                        className={`${inputCls} text-right placeholder:text-right`}
+                      />
+                    </div>
                   </div>
                 </div>
-              )}
 
-              <Button
-                type="submit"
-                className="w-full h-11 sm:h-12 rounded-xl text-xs sm:text-sm font-medium shadow-md hover:shadow-xl transition-all"
-                disabled={loading}
-              >
-                {loading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 ml-2 animate-spin" />
-                    جارٍ إنشاء الحساب...
-                  </>
-                ) : (
-                  `إنشاء حساب ${activeRoleObj?.label || ""}`
-                )}
-              </Button>
-            </form>
-          </div>
-        )}
-      </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label htmlFor="bio" className="text-sm font-bold">
+                      نبذة تعريفية <span className="text-rose-500">*</span>
+                    </Label>
+                    <span className="text-[11px] text-muted-foreground">{bio.length}/500</span>
+                  </div>
+                  <Textarea
+                    id="bio"
+                    rows={3}
+                    maxLength={500}
+                    placeholder="نبذة مختصرة عن خلفيتك وما تقدمه للمتدربين..."
+                    value={bio}
+                    onChange={(e) => setBio(e.target.value)}
+                    className={areaCls}
+                    required
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <Label htmlFor="experience_details" className="text-sm font-bold">
+                    الخبرات والمشاريع السابقة <span className="text-muted-foreground font-normal text-xs">(اختياري)</span>
+                  </Label>
+                  <Textarea
+                    id="experience_details"
+                    rows={3}
+                    placeholder="اذكر أبرز خبراتك التدريبية أو العملية والمشاريع التي عملت عليها..."
+                    value={experienceDetails}
+                    onChange={(e) => setExperienceDetails(e.target.value)}
+                    className={areaCls}
+                  />
+                </div>
+              </div>
+            )}
+
+            <Button
+              type="submit"
+              className="w-full h-12 rounded-xl text-sm font-bold shadow-lg shadow-primary/20 gap-2"
+              disabled={loading}
+            >
+              {loading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  جارٍ إنشاء الحساب...
+                </>
+              ) : (
+                <>
+                  <UserPlus className="w-4 h-4" />
+                  إنشاء حساب {activeRoleObj?.label || ""}
+                </>
+              )}
+            </Button>
+          </form>
+        </div>
+      )}
     </AuthLayout>
   );
 }

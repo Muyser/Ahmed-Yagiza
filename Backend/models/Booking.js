@@ -6,6 +6,11 @@ const bookingSchema = new mongoose.Schema({
     ref: 'User',
     required: true
   },
+  trainer_name: {
+    type: String,
+    trim: true,
+    default: ''
+  },
   topic: {
     type: String,
     required: true,
@@ -25,6 +30,10 @@ const bookingSchema = new mongoose.Schema({
     required: true,
     default: 1
   },
+  hourly_rate: {
+    type: Number,
+    default: 5
+  },
   amount: {
     type: Number,
     required: true
@@ -39,8 +48,16 @@ const bookingSchema = new mongoose.Schema({
   },
   status: {
     type: String,
-    enum: ['pending', 'confirmed', 'rejected', 'cancelled', 'قيد_الانتظار', 'مؤكد', 'مرفوض', 'ملغي'],
-    default: 'pending'
+    enum: [
+      'pending', 'confirmed', 'rejected', 'cancelled',
+      'قيد الانتظار', 'قيد_الانتظار', 'مؤكد', 'مرفوض', 'ملغي'
+    ],
+    default: 'قيد الانتظار'
+  },
+  rejection_reason: {
+    type: String,
+    trim: true,
+    default: ''
   },
   // رمز الدخول الخاص بالقاعة المباشرة والذي يمنحه المدير للمدرب عند الموافقة
   room_code: {

@@ -1,6 +1,7 @@
 // controllers/programController.js
 import Program from '../models/Program.js';
 import Notification from '../models/Notification.js';
+import User from '../models/User.js';
 import cloudinary from '../config/cloudinary.js';
 import streamifier from 'streamifier';
 
@@ -44,15 +45,40 @@ const isAdminOwnProgram = (program, user) => {
   return program.trainer_id && program.trainer_id.toString() === userId;
 };
 
+// معرفات حسابات المدراء (لتمييز برامج الإدارة عن برامج المدربين حتى في البيانات القديمة)
+const getAdminIds = async () => {
+  const ids = await User.find({ role: 'admin' }).distinct('_id');
+  return ids.map((id) => id.toString());
+};
+
+// هل البرنامج أنشأته الإدارة؟
+const isAdminCreatedProgram = (program, adminIds = []) => {
+  if (program.created_by_role === 'admin') return true;
+  const owner = program.trainer_id ? program.trainer_id.toString() : '';
+  const creator = program.created_by ? program.created_by.toString() : '';
+  return (owner && adminIds.includes(owner)) || (creator && adminIds.includes(creator));
+};
+
+// شرط الظهور للعامة:
+// - (منشور): برنامج إدارة منشور أو برنامج مدرب معتمد
+// - (معتمد) قيمة قديمة: تظهر لبرامج المدربين فقط (برامج الإدارة القديمة بهذه الحالة تعتبر غير منشورة)
+const publicVisibilityFilter = (adminIds = []) => ({
+  $or: [
+    { status: 'منشور' },
+    { status: 'معتمد', created_by_role: { $ne: 'admin' }, trainer_id: { $nin: adminIds } },
+  ],
+});
+
 // 1. جلب البرامج للموقع العام (المنشورة والمعتمدة والظاهرة فقط)
 export const getPublicPrograms = async (req, res) => {
   try {
-    const { type, modality, search } = req.query;
+    // owner (اختياري): admin = برامج الإدارة فقط، trainer = برامج المدربين فقط
+    const { type, modality, search, owner } = req.query;
     const allowedTypes = ['دورة_تدريبية', 'ورشة_عمل'];
 
+    const adminIds = await getAdminIds();
     let query = {
-      // السماح بجلب البرامج التي حالتها إما "منشور" أو "معتمد"
-      status: { $in: ['منشور', 'معتمد'] },
+      ...publicVisibilityFilter(adminIds),
       is_active: true
     };
 
@@ -82,7 +108,17 @@ export const getPublicPrograms = async (req, res) => {
     }
 
     const programs = await Program.find(query).sort({ sort_order: 1, created_date: -1 });
-    res.status(200).json(programs);
+
+    // owner_type يُحسب في الخادم حتى لا تخمّن الواجهة من صاحب البرنامج
+    let items = programs.map((p) => ({
+      ...p.toObject(),
+      owner_type: isAdminCreatedProgram(p, adminIds) ? 'admin' : 'trainer',
+    }));
+    if (owner === 'admin' || owner === 'trainer') {
+      items = items.filter((p) => p.owner_type === owner);
+    }
+
+    res.status(200).json(items);
   } catch (error) {
     res.status(500).json({ message: error.message || 'خطأ في الخادم أثناء جلب البرامج' });
   }
@@ -91,9 +127,10 @@ export const getPublicPrograms = async (req, res) => {
 // جلب تفاصيل برنامج عام بالـ ID بدون تسجيل دخول (يُرجع البرامج المنشورة فقط)
 export const getPublicProgramById = async (req, res) => {
   try {
+    const adminIds = await getAdminIds();
     const program = await Program.findOne({
       _id: req.params.id,
-      status: { $in: ['published', 'approved', 'active', 'منشور', 'معتمد'] },
+      ...publicVisibilityFilter(adminIds),
     }).populate('trainer_id', 'full_name name avatar');
 
     if (!program) {
@@ -118,8 +155,18 @@ export const getAllProgramsAdmin = async (req, res) => {
       query.status = status;
     }
 
-    const programs = await Program.find(query).sort({ created_date: -1 });
-    res.status(200).json({ items: programs });
+    const [programs, adminIds] = await Promise.all([
+      Program.find(query).sort({ created_date: -1 }),
+      getAdminIds(),
+    ]);
+
+    // owner_type يحدد نوع الإجراءات في لوحة المدير: admin = نشر/إلغاء نشر، trainer = اعتماد/إلغاء اعتماد
+    const items = programs.map((p) => ({
+      ...p.toObject(),
+      owner_type: isAdminCreatedProgram(p, adminIds) ? 'admin' : 'trainer',
+    }));
+
+    res.status(200).json({ items });
   } catch (error) {
     res.status(500).json({ message: error.message || 'خطأ في الخادم أثناء جلب برامج المدير' });
   }
@@ -370,7 +417,9 @@ export const deleteProgram = async (req, res) => {
   }
 };
 
-// 8. إدارة حالة البرنامج بواسطة المدير (قبول / نشر / إلغاء نشر / رفض)
+// 8. إدارة حالة البرنامج بواسطة المدير
+// - برامج الإدارة: publish (منشور) / unpublish (غير_منشور)
+// - برامج المدربين: approve (معتمد وظاهر للطلاب = منشور) / reject (غير معتمد = مرفوض مع السبب)
 export const manageProgramStatus = async (req, res) => {
   try {
     const { program_id, action, reason } = req.body;
@@ -380,32 +429,48 @@ export const manageProgramStatus = async (req, res) => {
       return res.status(404).json({ error: 'البرنامج غير موجود' });
     }
 
+    const adminIds = await getAdminIds();
+    const isAdminProgram = isAdminCreatedProgram(program, adminIds);
+
+    const ADMIN_ACTIONS = ['publish', 'unpublish'];
+    const TRAINER_ACTIONS = ['approve', 'reject'];
+
+    if (![...ADMIN_ACTIONS, ...TRAINER_ACTIONS].includes(action)) {
+      return res.status(400).json({ error: 'إجراء غير صالح' });
+    }
+    if (isAdminProgram && !ADMIN_ACTIONS.includes(action)) {
+      return res.status(400).json({ error: 'برامج الإدارة تُنشر أو يُلغى نشرها فقط.' });
+    }
+    if (!isAdminProgram && !TRAINER_ACTIONS.includes(action)) {
+      return res.status(400).json({ error: 'برامج المدربين تُعتمد أو يُلغى اعتمادها فقط.' });
+    }
+
     let titleNotif = '';
     let bodyNotif = '';
 
-    if (action === 'approve') {
-      program.status = 'معتمد';
-      titleNotif = 'تمت الموافقة على برنامجك';
-      bodyNotif = `تمت الموافقة على برنامجك "${program.title}" من قبل الإدارة.`;
-    } else if (action === 'publish') {
+    if (action === 'publish') {
       program.status = 'منشور';
-      titleNotif = 'تم نشر برنامجك';
-      bodyNotif = `أصبح برنامجك "${program.title}" متاحًا للجمهور على المنصة.`;
     } else if (action === 'unpublish') {
-      program.status = 'معتمد';
+      program.status = 'غير_منشور';
+    } else if (action === 'approve') {
+      // الاعتماد يجعل برنامج المدرب ظاهراً للطلاب مباشرة
+      program.status = 'منشور';
+      program.rejection_reason = '';
+      titleNotif = 'تم اعتماد برنامجك';
+      bodyNotif = `تم اعتماد برنامجك "${program.title}" وأصبح ظاهرًا للطلاب على المنصة.`;
     } else if (action === 'reject') {
-      if (!reason) return res.status(400).json({ error: 'يرجى تحديد سبب الرفض' });
+      if (!reason || !String(reason).trim()) {
+        return res.status(400).json({ error: 'يرجى تحديد سبب عدم الاعتماد' });
+      }
       program.status = 'مرفوض';
-      program.rejection_reason = reason;
-      titleNotif = 'تم رفض البرنامج';
-      bodyNotif = `تم رفض برنامجك "${program.title}". السبب: ${reason}`;
-    } else {
-      return res.status(400).json({ error: 'إجراء غير صالح' });
+      program.rejection_reason = String(reason).trim();
+      titleNotif = 'لم يتم اعتماد برنامجك';
+      bodyNotif = `لم يتم اعتماد برنامجك "${program.title}". السبب: ${program.rejection_reason}`;
     }
 
     await program.save();
 
-    if (program.trainer_id && titleNotif) {
+    if (!isAdminProgram && program.trainer_id && titleNotif) {
       await Notification.create({
         user_id: program.trainer_id,
         user_name: program.trainer_name || '',
@@ -416,7 +481,10 @@ export const manageProgramStatus = async (req, res) => {
       });
     }
 
-    res.status(200).json({ message: 'تم تحديث حالة البرنامج بنجاح', data: program });
+    res.status(200).json({
+      message: 'تم تحديث حالة البرنامج بنجاح',
+      data: { ...program.toObject(), owner_type: isAdminProgram ? 'admin' : 'trainer' },
+    });
   } catch (error) {
     res.status(500).json({ error: error.message || 'خطأ أثناء تحديث حالة البرنامج' });
   }

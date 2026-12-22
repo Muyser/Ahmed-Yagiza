@@ -3,7 +3,9 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { LogIn, Mail, Lock, Loader2, GraduationCap, Presentation } from "lucide-react";
+import {
+  LogIn, Mail, Lock, Loader2, GraduationCap, Presentation, Eye, EyeOff, AlertCircle, CheckCircle2,
+} from "lucide-react";
 import AuthLayout from "@/components/AuthLayout";
 import { safeReturnTo } from "@/lib/authReturnTo";
 
@@ -12,9 +14,21 @@ const ROLE_LABELS = {
   trainer: { label: "مدرب", icon: Presentation },
 };
 
+// The backend answers in English; show the student a clear Arabic message
+const toArabicError = (msg = "") => {
+  const m = String(msg).toLowerCase();
+  if (m.includes("invalid email or password")) return "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
+  if (m.includes("failed to fetch") || m.includes("networkerror")) return "تعذر الاتصال بالخادم. تحقق من اتصالك بالإنترنت ثم حاول مجدداً.";
+  return msg || "البريد الإلكتروني أو كلمة المرور غير صحيحة.";
+};
+
+const inputCls =
+  "pr-10 h-12 rounded-xl border border-border/70 bg-secondary/40 focus-visible:bg-card focus-visible:ring-2 focus-visible:ring-primary/30 focus-visible:border-primary/50 text-sm";
+
 export default function Login() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -44,17 +58,15 @@ export default function Login() {
       const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:5000/api";
       const response = await fetch(`${apiUrl}/auth/login`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          email,
+          email: email.trim(),
           password,
           ...(selectedRole ? { role: selectedRole } : {}),
         }),
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
         throw new Error(data.message || "البريد الإلكتروني أو كلمة المرور غير صحيحة");
@@ -77,126 +89,123 @@ export default function Login() {
 
       window.location.replace(target);
     } catch (err) {
-      setError(err.message || "البريد الإلكتروني أو كلمة المرور غير صحيحة");
-    } finally {
+      setError(toArabicError(err.message));
       setLoading(false);
     }
-  };
-
-  const handleGoogle = () => {
-    console.log("Google login clicked", selectedRole ? `with role: ${selectedRole}` : "");
   };
 
   return (
     <AuthLayout
       icon={LogIn}
       title="مرحباً بعودتك"
-      subtitle="سجّل الدخول إلى حسابك للمتابعة"
+      subtitle="سجّل الدخول إلى حسابك لمتابعة برامجك وجلساتك."
       footer={
         <>
           ليس لديك حساب؟{" "}
-          <Link to={registerHref} className="text-primary font-medium hover:underline">
-            إنشاء حساب جديد
+          <Link to={registerHref} className="text-primary font-bold hover:underline">
+            أنشئ حساباً جديداً
           </Link>
         </>
       }
     >
-      <div className="max-w-[340px] sm:max-w-none mx-auto w-full">
-        {activeRole && (
-          <div className="mb-4 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl bg-primary/10 text-primary text-xs font-semibold">
-            <span className="inline-flex items-center gap-1.5">
-              <activeRole.icon className="w-4 h-4 shrink-0" />
-              <span>الحساب المختار: {activeRole.label}</span>
-            </span>
-            <Link to="/register" className="underline hover:opacity-80">
-              تغيير
+      {activeRole && (
+        <div className="mb-5 flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-primary/5 border border-primary/15 text-primary text-xs font-bold">
+          <span className="inline-flex items-center gap-1.5">
+            <activeRole.icon className="w-4 h-4 shrink-0" />
+            الدخول كـ{activeRole.label}
+          </span>
+          <Link to="/register" className="underline hover:opacity-80">
+            تغيير
+          </Link>
+        </div>
+      )}
+
+      {successMessage && (
+        <div role="status" className="mb-5 flex items-start gap-2 p-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-medium">
+          <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+          {successMessage}
+        </div>
+      )}
+
+      {error && (
+        <div role="alert" className="mb-5 flex items-start gap-2 p-3 rounded-xl border border-rose-200 bg-rose-50 text-rose-700 text-sm font-medium">
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          {error}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-5">
+        <div className="space-y-2">
+          <Label htmlFor="email" className="text-sm font-bold">
+            البريد الإلكتروني
+          </Label>
+          <div className="relative">
+            <Mail className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />
+            <Input
+              id="email"
+              type="email"
+              dir="ltr"
+              autoComplete="email"
+              autoFocus
+              placeholder="name@example.com"
+              value={email}
+              onChange={(e) => { setEmail(e.target.value); setError(""); }}
+              className={`${inputCls} text-right placeholder:text-right`}
+              required
+            />
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor="password" className="text-sm font-bold">
+              كلمة المرور
+            </Label>
+            <Link to="/forgot-password" className="text-xs font-bold text-primary hover:underline">
+              نسيت كلمة المرور؟
             </Link>
           </div>
-        )}
-
-
-        {successMessage && (
-          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 text-emerald-600 text-xs sm:text-sm font-medium shadow-sm">
-            {successMessage}
+          <div className="relative">
+            <Lock className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" aria-hidden="true" />
+            <Input
+              id="password"
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              placeholder="••••••••"
+              value={password}
+              onChange={(e) => { setPassword(e.target.value); setError(""); }}
+              className={`${inputCls} pl-11`}
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword((v) => !v)}
+              className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-secondary"
+              aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
           </div>
-        )}
+        </div>
 
-        {error && (
-          <div className="mb-4 p-3 rounded-xl bg-destructive/10 text-destructive text-xs sm:text-sm shadow-sm">
-            {error}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="space-y-3.5 sm:space-y-4">
-          <div className="space-y-1.5 sm:space-y-2">
-            <Label htmlFor="email" className="text-xs sm:text-sm">
-              البريد الإلكتروني
-            </Label>
-            <div className="relative">
-              <Mail
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                id="email"
-                type="email"
-                autoComplete="email"
-                autoFocus
-                placeholder="name@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="pr-10 h-11 sm:h-12 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                required
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5 sm:space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label htmlFor="password" className="text-xs sm:text-sm">
-                كلمة المرور
-              </Label>
-              <Link
-                to="/forgot-password"
-                className="text-[11px] sm:text-xs text-primary hover:underline"
-              >
-                نسيت كلمة المرور؟
-              </Link>
-            </div>
-            <div className="relative">
-              <Lock
-                className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <Input
-                id="password"
-                type="password"
-                autoComplete="current-password"
-                placeholder="••••••••"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="pr-10 h-11 sm:h-12 rounded-xl border-0 bg-secondary/50 focus-visible:ring-2 focus-visible:ring-primary text-xs sm:text-sm shadow-sm"
-                required
-              />
-            </div>
-          </div>
-
-          <Button
-            type="submit"
-            className="w-full h-11 sm:h-12 rounded-xl text-xs sm:text-sm font-medium shadow-md hover:shadow-xl transition-all"
-            disabled={loading}
-          >
-            {loading ? (
-              <>
-                <Loader2 className="w-4 h-4 ml-2 animate-spin" />
-                جارٍ تسجيل الدخول...
-              </>
-            ) : (
-              "تسجيل الدخول"
-            )}
-          </Button>
-        </form>
-      </div>
+        <Button
+          type="submit"
+          className="w-full h-12 rounded-xl text-sm font-bold shadow-lg shadow-primary/20 gap-2"
+          disabled={loading}
+        >
+          {loading ? (
+            <>
+              <Loader2 className="w-4 h-4 animate-spin" />
+              جارٍ تسجيل الدخول...
+            </>
+          ) : (
+            <>
+              <LogIn className="w-4 h-4" />
+              تسجيل الدخول
+            </>
+          )}
+        </Button>
+      </form>
     </AuthLayout>
   );
 }

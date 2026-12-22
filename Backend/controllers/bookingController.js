@@ -141,19 +141,40 @@ export const updateBooking = async (req, res) => {
 
     const updatedBooking = await booking.save();
 
-    // إرسال إشعار تلقائي للمدرب إذا تغيرت حالة الحجز من قبل المدير
+    // إرسال إشعار تلقائي واحد للمدرب إذا غيّر المدير حالة الحجز (تأكيد / رفض / إلغاء)
     if (isAdmin && statusChanged) {
-      const isConfirmed = updatedBooking.status === 'مؤكد';
-      await Notification.create({
-        user_id: booking.trainer,
-        user_name: booking.trainer_name,
-        title: isConfirmed ? 'تمت الموافقة على حجز القاعة' : 'تم رفض طلب حجز القاعة',
-        body: isConfirmed 
-          ? `تم تأكيد حجزك لموضوع "${booking.topic}" بإجمالي مبلغ ${booking.amount}$` 
-          : `عذراً، تم رفض حجزك لموضوع "${booking.topic}". السبب: ${booking.rejection_reason || 'غير محدد'}`,
-        type: 'حجز',
-        link: '/trainer/bookings'
-      });
+      const s = String(updatedBooking.status || '').trim();
+      const reason = updatedBooking.rejection_reason ? ` السبب: ${updatedBooking.rejection_reason}` : '';
+      let notif = null;
+
+      if (s === 'مؤكد' || s === 'confirmed') {
+        notif = {
+          title: 'تمت الموافقة على حجز القاعة',
+          body: `تم تأكيد حجزك "${booking.topic}" بإجمالي ${booking.amount}$. ستجد جلستك ورمز الدخول في صفحة جلساتي.`,
+          link: '/trainer/sessions',
+        };
+      } else if (s === 'مرفوض' || s === 'rejected') {
+        notif = {
+          title: 'تم رفض طلب حجز القاعة',
+          body: `عذراً، تم رفض حجزك "${booking.topic}".${reason || ' السبب: غير محدد'}`,
+          link: '/trainer/bookings',
+        };
+      } else if (s === 'ملغي' || s === 'cancelled') {
+        notif = {
+          title: 'تم إلغاء حجز القاعة',
+          body: `تم إلغاء حجزك "${booking.topic}" من قبل الإدارة.${reason}`,
+          link: '/trainer/bookings',
+        };
+      }
+
+      if (notif) {
+        await Notification.create({
+          user_id: booking.trainer,
+          user_name: booking.trainer_name,
+          type: 'حجز',
+          ...notif,
+        });
+      }
     }
 
     res.status(200).json({ 

@@ -13,8 +13,6 @@ import {
   ExternalLink,
   Video,
 } from 'lucide-react';
-import PageHeader from '@/components/shared/PageHeader';
-import Panel from '@/components/shared/Panel';
 import Skeleton from '@/components/shared/Skeleton';
 import EmptyState from '@/components/shared/EmptyState';
 import { toast } from '@/components/ui/use-toast';
@@ -55,7 +53,11 @@ const resolveMediaUrl = (url = '') => {
   if (!url || typeof url !== 'string') return '';
   const trimmed = url.trim();
   if (!trimmed) return '';
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
+  if (
+    /^https?:\/\//i.test(trimmed) ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:')
+  ) {
     return trimmed;
   }
   const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
@@ -177,6 +179,7 @@ export default function StudentClassroom() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['studentClassroom', enrollmentId] });
       queryClient.invalidateQueries({ queryKey: ['studentMyCourses'] });
+      queryClient.invalidateQueries({ queryKey: ['studentDashboardStats'] });
       toast({
         title: 'تم تحديث التقدم',
         description: 'تم تسجيل إتمام الدرس بنجاح.',
@@ -201,7 +204,8 @@ export default function StudentClassroom() {
   const isApproved = APPROVED_STATUSES.has(normalizedStatus);
 
   const completedSet = useMemo(() => {
-    const list = enrollment?.completed_lectures || enrollment?.completedLectures || [];
+    const list =
+      enrollment?.completed_lectures || enrollment?.completedLectures || [];
     return new Set(list.map((id) => String(id)));
   }, [enrollment]);
 
@@ -234,6 +238,8 @@ export default function StudentClassroom() {
     ? completedSet.has(String(activeLecture._id))
     : false;
 
+  const progress = Math.min(100, enrollment?.progress || 0);
+
   const handleMarkCompleted = () => {
     if (!activeLecture) return;
     completeLectureMutation.mutate({ lectureId: activeLecture._id });
@@ -241,11 +247,13 @@ export default function StudentClassroom() {
 
   if (isLoading) {
     return (
-      <div className="space-y-6 dir-rtl text-right">
-        <Skeleton className="h-16 rounded-2xl" />
-        <div className="grid lg:grid-cols-3 gap-6">
-          <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
-          <Skeleton className="h-80 rounded-2xl" />
+      <div dir="rtl" className="bg-background min-h-screen py-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 space-y-6">
+          <Skeleton className="h-24 rounded-2xl" />
+          <div className="grid lg:grid-cols-3 gap-6">
+            <Skeleton className="lg:col-span-2 h-80 rounded-2xl" />
+            <Skeleton className="h-80 rounded-2xl" />
+          </div>
         </div>
       </div>
     );
@@ -253,33 +261,42 @@ export default function StudentClassroom() {
 
   if (error || !enrollment) {
     return (
-      <div className="space-y-6 dir-rtl text-right">
-        <EmptyState message={error?.message || 'تعذر فتح الفصل الدراسي.'} />
-        <Link
-          to="/student/courses"
-          className="inline-flex items-center gap-2 text-xs sm:text-sm font-bold text-primary hover:underline"
-        >
-          <ArrowRight className="h-4 w-4" />
-          <span>العودة إلى دوراتي</span>
-        </Link>
+      <div dir="rtl" className="bg-background min-h-screen py-12">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6 text-right">
+          <div className="bg-card rounded-2xl border border-border/60 p-8 text-center space-y-4">
+            <EmptyState message={error?.message || 'تعذر فتح الفصل الدراسي.'} />
+            <Link
+              to="/student/courses"
+              className="inline-flex items-center gap-2 px-4 h-10 rounded-xl bg-primary text-primary-foreground text-xs sm:text-sm font-bold hover:bg-brand transition-colors"
+            >
+              <ArrowRight className="h-4 w-4" />
+              <span>العودة إلى دوراتي</span>
+            </Link>
+          </div>
+        </div>
       </div>
     );
   }
 
   if (!isApproved) {
     return (
-      <div className="space-y-6 dir-rtl text-right">
-        <PageHeader
-          title={course.title || 'الفصل الدراسي'}
-          subtitle="محتوى البرنامج متاح بعد اعتماد طلب التسجيل."
-        />
-        <Panel title="حالة الوصول للمحتوى">
-          <div className="py-6 space-y-4 text-center">
+      <div dir="rtl" className="bg-background min-h-screen py-12">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 space-y-6 text-right">
+          <section className="bg-card rounded-2xl border border-border/60 p-6">
+            <h1 className="text-xl font-extrabold text-foreground">
+              {course.title || 'الفصل الدراسي'}
+            </h1>
+            <p className="text-sm text-muted-foreground mt-1">
+              محتوى البرنامج متاح بعد اعتماد طلب التسجيل.
+            </p>
+          </section>
+
+          <section className="bg-card rounded-2xl border border-border/60 p-8 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-800 mx-auto flex items-center justify-center">
               <Lock className="h-6 w-6" />
             </div>
             <div className="space-y-1">
-              <h2 className="font-display font-bold text-base text-foreground">
+              <h2 className="font-bold text-base text-foreground">
                 طلبك بانتظار موافقة الإدارة
               </h2>
               <p className="text-xs sm:text-sm text-muted-foreground max-w-md mx-auto">
@@ -288,260 +305,297 @@ export default function StudentClassroom() {
             </div>
             <Link
               to="/student/courses"
-              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-primary text-primary-foreground text-xs sm:text-sm font-bold"
+              className="inline-flex items-center gap-2 h-10 px-5 rounded-xl bg-primary text-primary-foreground text-xs sm:text-sm font-bold hover:bg-brand transition-colors"
             >
               <ArrowRight className="h-4 w-4" />
               <span>العودة إلى دوراتي</span>
             </Link>
-          </div>
-        </Panel>
+          </section>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="space-y-6 dir-rtl text-right">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <PageHeader
-          title={course.title || 'الفصل الدراسي'}
-          subtitle={`نسبة التقدم الحالية: ${enrollment.progress || 0}% • إجمالي الدروس: ${allLectures.length}`}
-        />
-        <div className="flex items-center gap-3 self-start sm:self-center flex-wrap">
-          <Link
-            to="/student/classroom"
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-primary/10 text-primary hover:bg-primary/20 text-xs sm:text-sm font-bold"
-          >
-            <Video className="h-4 w-4" />
-            <span>القاعة المباشرة</span>
-          </Link>
-          <Link
-            to="/student/courses"
-            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-muted-foreground hover:text-foreground"
-          >
-            <ArrowRight className="h-4 w-4" />
-            <span>دوراتي</span>
-          </Link>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        <div className="lg:col-span-2 space-y-5">
-          <div className="rounded-2xl bg-card overflow-hidden shadow-md border border-border/50">
-            {activeLecture ? (
-              <div>
-                <div className="aspect-video w-full bg-black relative flex items-center justify-center">
-                  {!mediaUrl ? (
-                    <div className="text-center p-6 text-white/85 space-y-2 max-w-md">
-                      <Video className="h-8 w-8 mx-auto opacity-75" />
-                      <p className="text-xs sm:text-sm font-semibold">
-                        لم يتم إرفاق رابط فيديو مباشر لهذا الدرس بعد.
-                      </p>
-                      {lessonBodyText && (
-                        <p className="text-xs text-white/75 leading-relaxed pt-1">
-                          {lessonBodyText}
-                        </p>
-                      )}
-                    </div>
-                  ) : isDirectVideoFile(mediaUrl) ? (
-                    <video
-                      key={mediaUrl}
-                      src={mediaUrl}
-                      controls
-                      playsInline
-                      className="w-full h-full object-contain"
-                    />
-                  ) : (
-                    <iframe
-                      key={mediaUrl}
-                      src={extractVideoEmbedUrl(mediaUrl)}
-                      title={activeLecture.title}
-                      className="w-full h-full border-0"
-                      allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                      allowFullScreen
-                    />
-                  )}
-                </div>
-
-                <div className="p-5 space-y-3">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[11px] font-bold text-primary">
-                        {activeLecture.sectionTitle}
-                      </div>
-                      <h2 className="font-display font-bold text-base sm:text-lg text-foreground">
-                        {activeLecture.title}
-                      </h2>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      {mediaUrl && (
-                        <a
-                          href={mediaUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="h-9 px-3.5 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs font-bold inline-flex items-center gap-1.5"
-                        >
-                          <span>فتح الملف / الرابط</span>
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleMarkCompleted}
-                        disabled={completeLectureMutation.isPending}
-                        className={`h-9 px-4 rounded-xl text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
-                          isActiveCompleted
-                            ? 'bg-emerald-700 hover:bg-emerald-800'
-                            : 'bg-emerald-600 hover:bg-emerald-700'
-                        }`}
-                      >
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>{isActiveCompleted ? 'مكتمل' : 'إتمام الدرس'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {activeLecture.description && (
-                    <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
-                      {activeLecture.description}
-                    </p>
-                  )}
-                </div>
+    <div dir="rtl" className="text-right bg-background min-h-screen pb-14">
+      {/* Course Top Bar (matches your theme tokens) */}
+      <section className="bg-card border-b border-border/60">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground flex-wrap">
+              <Link
+                to="/student/courses"
+                className="hover:text-foreground inline-flex items-center gap-1"
+              >
+                <ArrowRight className="h-3.5 w-3.5" />
+                <span>دوراتي</span>
+              </Link>
+              <span>•</span>
+              <span>إجمالي الدروس: {allLectures.length}</span>
+            </div>
+            <h1 className="text-lg sm:text-2xl font-extrabold text-foreground truncate">
+              {course.title || 'الفصل الدراسي'}
+            </h1>
+            <div className="flex items-center gap-3 pt-1">
+              <div className="w-44 h-1.5 bg-secondary rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-primary rounded-full transition-all"
+                  style={{ width: `${progress}%` }}
+                />
               </div>
-            ) : (
-              <div className="p-10 text-center space-y-2">
-                <BookOpen className="h-8 w-8 mx-auto text-muted-foreground" />
-                <p className="text-xs sm:text-sm font-semibold text-muted-foreground">
-                  لا توجد دروس مضافة داخل هذا البرنامج حالياً.
-                </p>
-              </div>
-            )}
+              <span className="text-xs font-bold text-primary">
+                نسبة التقدم: {progress}%
+              </span>
+            </div>
           </div>
 
-          <Panel title="عن البرنامج ومحتوياته">
-            <div className="space-y-4 text-xs sm:text-sm">
-              {course.description && (
-                <p className="text-muted-foreground leading-relaxed">{course.description}</p>
-              )}
-
-              {Array.isArray(course.outcomes) && course.outcomes.length > 0 && (
-                <div className="space-y-2">
-                  <h3 className="font-bold text-foreground">ماذا ستتعلم في هذا البرنامج:</h3>
-                  <ul className="space-y-1.5 text-muted-foreground">
-                    {course.outcomes.map((item, i) => (
-                      <li key={i} className="flex items-start gap-2">
-                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {Array.isArray(course.requirements) && course.requirements.length > 0 && (
-                <div className="space-y-2">
-                  <h3 className="font-bold text-foreground">المتطلبات:</h3>
-                  <ul className="space-y-1.5 text-muted-foreground">
-                    {course.requirements.map((req, i) => (
-                      <li key={i} className="flex items-start gap-2">
-                        <span className="h-1.5 w-1.5 rounded-full bg-primary mt-2 shrink-0" />
-                        <span>{req}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </Panel>
+          <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+            <Link
+              to="/student/classroom"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-secondary hover:bg-secondary/80 text-foreground text-xs sm:text-sm font-bold transition-colors"
+            >
+              <Video className="h-4 w-4 text-primary" />
+              <span>القاعة المباشرة</span>
+            </Link>
+            <Link
+              to="/programs"
+              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-primary hover:bg-brand text-primary-foreground text-xs sm:text-sm font-bold transition-colors"
+            >
+              <span>المزيد من البرامج</span>
+            </Link>
+          </div>
         </div>
+      </section>
 
-        <Panel title="محتوى البرنامج والدروس">
-          {sections.length === 0 ? (
-            <EmptyState message="لا توجد أقسام أو دروس منشورة في هذا البرنامج." />
-          ) : (
-            <div className="space-y-3">
-              {sections.map((sec, sIdx) => {
-                const isOpen = !!openSections[sIdx];
-                const lectures = sec.lectures || [];
-
-                return (
-                  <div
-                    key={sec._id || sIdx}
-                    className="rounded-2xl bg-secondary/35 overflow-hidden border border-border/40"
-                  >
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setOpenSections((prev) => ({ ...prev, [sIdx]: !prev[sIdx] }))
-                      }
-                      className="w-full p-3.5 flex items-center justify-between gap-2 text-right font-bold text-xs sm:text-sm text-foreground cursor-pointer"
-                    >
-                      <span className="truncate">
-                        القسم {sIdx + 1}: {sec.title}
-                      </span>
-                      <ChevronDown
-                        className={`h-4 w-4 shrink-0 transition-transform ${
-                          isOpen ? 'rotate-180' : ''
-                        }`}
-                      />
-                    </button>
-
-                    {isOpen && (
-                      <div className="px-3 pb-3 space-y-1.5">
-                        {lectures.map((lec, lIdx) => {
-                          const lecId = lec._id || `${sIdx}-${lIdx}`;
-                          const isSelected = activeLecture?._id === lecId;
-                          const isCompleted = completedSet.has(String(lecId));
-                          const isVideo =
-                            lec.type === 'فيديو' ||
-                            lec.type === 'video' ||
-                            Boolean(getLectureMediaUrl(lec));
-
-                          return (
-                            <button
-                              key={lecId}
-                              type="button"
-                              onClick={() =>
-                                setSelectedLecture({
-                                  ...lec,
-                                  _id: lecId,
-                                  sectionTitle: sec.title,
-                                })
-                              }
-                              className={`w-full p-2.5 rounded-xl text-right flex items-center justify-between gap-2 text-xs transition-all cursor-pointer ${
-                                isSelected
-                                  ? 'bg-primary text-primary-foreground font-bold shadow-xs'
-                                  : 'bg-card hover:bg-secondary/70 text-foreground'
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                {isCompleted ? (
-                                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-                                ) : isVideo ? (
-                                  <PlayCircle className="h-4 w-4 shrink-0" />
-                                ) : (
-                                  <FileText className="h-4 w-4 shrink-0" />
-                                )}
-                                <span className="truncate">{lec.title}</span>
-                              </span>
-
-                              {lec.duration && (
-                                <span className="inline-flex items-center gap-1 text-[10px] opacity-80 shrink-0">
-                                  <Clock className="h-3 w-3" />
-                                  <bdi>{lec.duration}</bdi>
-                                </span>
-                              )}
-                            </button>
-                          );
-                        })}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 pt-7">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+          {/* Player + Course Notes */}
+          <div className="lg:col-span-2 space-y-5">
+            <div className="rounded-2xl bg-card overflow-hidden shadow-xs border border-border/60">
+              {activeLecture ? (
+                <div>
+                  <div className="aspect-video w-full bg-black relative flex items-center justify-center">
+                    {!mediaUrl ? (
+                      <div className="text-center p-6 text-white/85 space-y-2 max-w-md">
+                        <Video className="h-8 w-8 mx-auto opacity-75" />
+                        <p className="text-xs sm:text-sm font-semibold">
+                          لم يتم إرفاق رابط فيديو مباشر لهذا الدرس بعد.
+                        </p>
+                        {lessonBodyText && (
+                          <p className="text-xs text-white/75 leading-relaxed pt-1">
+                            {lessonBodyText}
+                          </p>
+                        )}
                       </div>
+                    ) : isDirectVideoFile(mediaUrl) ? (
+                      <video
+                        key={mediaUrl}
+                        src={mediaUrl}
+                        controls
+                        playsInline
+                        className="w-full h-full object-contain"
+                      />
+                    ) : (
+                      <iframe
+                        key={mediaUrl}
+                        src={extractVideoEmbedUrl(mediaUrl)}
+                        title={activeLecture.title}
+                        className="w-full h-full border-0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                      />
                     )}
                   </div>
-                );
-              })}
+
+                  <div className="p-5 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <div className="text-[11px] font-bold text-primary">
+                          {activeLecture.sectionTitle}
+                        </div>
+                        <h2 className="font-bold text-base sm:text-lg text-foreground">
+                          {activeLecture.title}
+                        </h2>
+                      </div>
+
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {mediaUrl && (
+                          <a
+                            href={mediaUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="h-9 px-3.5 rounded-xl border border-border/60 bg-background hover:bg-secondary text-foreground text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <span>فتح الملف / الرابط</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleMarkCompleted}
+                          disabled={completeLectureMutation.isPending}
+                          className={`h-9 px-4 rounded-xl text-primary-foreground text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors ${
+                            isActiveCompleted
+                              ? 'bg-emerald-700 hover:bg-emerald-800'
+                              : 'bg-primary hover:bg-brand'
+                          }`}
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{isActiveCompleted ? 'مكتمل' : 'إتمام الدرس'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {activeLecture.description && (
+                      <p className="text-xs sm:text-sm text-muted-foreground leading-relaxed">
+                        {activeLecture.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-10 text-center space-y-2">
+                  <BookOpen className="h-8 w-8 mx-auto text-muted-foreground" />
+                  <p className="text-xs sm:text-sm font-semibold text-muted-foreground">
+                    لا توجد دروس مضافة داخل هذا البرنامج حالياً.
+                  </p>
+                </div>
+              )}
             </div>
-          )}
-        </Panel>
+
+            <section className="rounded-2xl bg-card border border-border/60 p-5 sm:p-6 space-y-4">
+              <h2 className="font-bold text-base text-foreground">عن البرنامج ومحتوياته</h2>
+              <div className="space-y-4 text-xs sm:text-sm">
+                {course.description && (
+                  <p className="text-muted-foreground leading-relaxed">
+                    {course.description}
+                  </p>
+                )}
+
+                {Array.isArray(course.outcomes) && course.outcomes.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-bold text-foreground">
+                      ماذا ستتعلم في هذا البرنامج:
+                    </h3>
+                    <ul className="space-y-1.5 text-muted-foreground">
+                      {course.outcomes.map((item, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                          <span>{item}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {Array.isArray(course.requirements) && course.requirements.length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="font-bold text-foreground">المتطلبات:</h3>
+                    <ul className="space-y-1.5 text-muted-foreground">
+                      {course.requirements.map((req, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="h-1.5 w-1.5 rounded-full bg-primary mt-2 shrink-0" />
+                          <span>{req}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* Curriculum Sidebar */}
+          <aside className="rounded-2xl bg-card border border-border/60 p-4 sm:p-5 space-y-4">
+            <h2 className="font-bold text-base text-foreground">محتوى البرنامج والدروس</h2>
+
+            {sections.length === 0 ? (
+              <EmptyState message="لا توجد أقسام أو دروس منشورة في هذا البرنامج." />
+            ) : (
+              <div className="space-y-3">
+                {sections.map((sec, sIdx) => {
+                  const isOpen = !!openSections[sIdx];
+                  const lectures = sec.lectures || [];
+
+                  return (
+                    <div
+                      key={sec._id || sIdx}
+                      className="rounded-xl bg-secondary/40 overflow-hidden border border-border/60"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setOpenSections((prev) => ({ ...prev, [sIdx]: !prev[sIdx] }))
+                        }
+                        className="w-full p-3.5 flex items-center justify-between gap-2 text-right font-bold text-xs sm:text-sm text-foreground cursor-pointer"
+                      >
+                        <span className="truncate">
+                          القسم {sIdx + 1}: {sec.title}
+                        </span>
+                        <ChevronDown
+                          className={`h-4 w-4 shrink-0 transition-transform ${
+                            isOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {isOpen && (
+                        <div className="px-2.5 pb-2.5 space-y-1.5">
+                          {lectures.map((lec, lIdx) => {
+                            const lecId = lec._id || `${sIdx}-${lIdx}`;
+                            const isSelected = activeLecture?._id === lecId;
+                            const isCompleted = completedSet.has(String(lecId));
+                            const isVideo =
+                              lec.type === 'فيديو' ||
+                              lec.type === 'video' ||
+                              Boolean(getLectureMediaUrl(lec));
+
+                            return (
+                              <button
+                                key={lecId}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedLecture({
+                                    ...lec,
+                                    _id: lecId,
+                                    sectionTitle: sec.title,
+                                  })
+                                }
+                                className={`w-full p-2.5 rounded-xl text-right flex items-center justify-between gap-2 text-xs transition-all cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-primary text-primary-foreground font-bold shadow-xs'
+                                    : 'bg-card hover:bg-secondary text-foreground border border-border/60'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  {isCompleted ? (
+                                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                                  ) : isVideo ? (
+                                    <PlayCircle className="h-4 w-4 shrink-0" />
+                                  ) : (
+                                    <FileText className="h-4 w-4 shrink-0" />
+                                  )}
+                                  <span className="truncate">{lec.title}</span>
+                                </span>
+
+                                {lec.duration && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] opacity-80 shrink-0">
+                                    <Clock className="h-3 w-3" />
+                                    <bdi>{lec.duration}</bdi>
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+        </div>
       </div>
     </div>
   );

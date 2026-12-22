@@ -1,9 +1,8 @@
 import {
-  LayoutDashboard, Users, GraduationCap, BookOpen, CalendarDays, Video,
-  ClipboardList, CreditCard, Images, Inbox, Bell, Settings, CalendarPlus, User,
-  Compass, Bookmark, UserCheck, DoorOpen,
+  LayoutDashboard, Users, GraduationCap, BookOpen, Video,
+  ClipboardList, Images, Bell, Settings, CalendarPlus, User,
+  Bookmark, UserCheck, DoorOpen, Compass,
 } from 'lucide-react';
-
 
 export const ADMIN_NAV = [
   { to: '/admin', label: 'نظرة عامة', icon: LayoutDashboard },
@@ -28,10 +27,12 @@ export const TRAINER_NAV = [
   { to: '/trainer/notifications', label: 'إشعاراتي', icon: Bell },
 ];
 
+// تُستخدم في هيدر الموقع العام (SiteLayout) وقائمة حساب الطالب بنمط Udemy
 export const USER_NAV = [
-  { to: '/student/dashboard', label: 'لوحة التحكم', icon: BookOpen },
-  { to: '/student/programs', label: 'دورات', icon: GraduationCap },
-  { to: '/student/courses', label: 'دوراتي', icon: Bookmark },
-  { to: '/student/classroom', label: 'القاعة المباشرة', icon: DoorOpen },
-  // { to: '/student/notifications', label: 'إشعاراتي', icon: Bell },
+  { to: '/student/dashboard', label: 'لوحة التحكم', icon: LayoutDashboard, showInDropdown: true },
+  { to: '/student/courses', label: 'دوراتي', icon: Bookmark, showInHeader: true, showInDropdown: true },
+  { to: '/student/programs', label: 'دورات', icon: GraduationCap, showInDropdown: true },
+  { to: '/programs', label: 'استكشاف البرامج', icon: Compass, showInDropdown: true },
+  { to: '/student/classroom', label: 'القاعة المباشرة', icon: DoorOpen, showInDropdown: true },
+  // { to: '/student/notifications', label: 'إشعاراتي', icon: Bell, showInDropdown: true },
 ];

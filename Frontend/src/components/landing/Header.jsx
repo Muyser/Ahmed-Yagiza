@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Link, NavLink } from 'react-router-dom';
+import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Menu, X } from 'lucide-react';
+import { Menu, X, LogOut } from 'lucide-react';
+import { useAuth } from '@/lib/AuthContext';
+import StudentHeaderMenu from '@/components/site/StudentHeaderMenu';
 
 const LINKS = [
   { to: '/', label: 'الرئيسية' },
@@ -15,8 +17,30 @@ const LINKS = [
 ];
 
 export default function Header() {
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
   const [scrolled, setScrolled] = useState(false);
   const [open, setOpen] = useState(false);
+
+  const storedInfo = (() => {
+    try {
+      return JSON.parse(localStorage.getItem('userInfo') || '{}');
+    } catch {
+      return {};
+    }
+  })();
+
+  const token =
+    storedInfo?.token ||
+    storedInfo?.accessToken ||
+    localStorage.getItem('token') ||
+    localStorage.getItem('authToken') ||
+    '';
+
+  const currentUser = user || (token ? storedInfo : null);
+  const role = String(currentUser?.role || '').toLowerCase().trim();
+  const isLoggedIn = Boolean(currentUser && (currentUser.email || currentUser.name || token));
+  const isStaff = role === 'admin' || role === 'trainer';
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 24);
@@ -24,6 +48,18 @@ export default function Header() {
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
+
+  const handleLogout = async () => {
+    setOpen(false);
+    if (typeof logout === 'function') {
+      await logout();
+    } else {
+      localStorage.removeItem('userInfo');
+      localStorage.removeItem('token');
+      localStorage.removeItem('authToken');
+    }
+    navigate('/login', { replace: true });
+  };
 
   const linkClass = ({ isActive }) =>
     `text-sm whitespace-nowrap transition-colors ${
@@ -56,18 +92,41 @@ export default function Header() {
           </nav>
 
           <div className="hidden lg:flex items-center gap-2 shrink-0">
-            <Link
-              to="/login"
-              className="rounded-xl px-5 h-10 inline-flex items-center text-sm font-semibold text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
-            >
-              تسجيل الدخول
-            </Link>
-            <Link
-              to="/register"
-              className="rounded-xl bg-primary text-primary-foreground hover:bg-brand px-5 h-10 inline-flex items-center text-sm font-semibold transition-colors whitespace-nowrap"
-            >
-              التسجيل
-            </Link>
+            {!isLoggedIn ? (
+              <>
+                <Link
+                  to="/login"
+                  className="rounded-xl px-5 h-10 inline-flex items-center text-sm font-semibold text-muted-foreground hover:text-foreground transition-colors whitespace-nowrap"
+                >
+                  تسجيل الدخول
+                </Link>
+                <Link
+                  to="/register"
+                  className="rounded-xl bg-primary text-primary-foreground hover:bg-brand px-5 h-10 inline-flex items-center text-sm font-semibold transition-colors whitespace-nowrap"
+                >
+                  التسجيل
+                </Link>
+              </>
+            ) : isStaff ? (
+              <>
+                <Link
+                  to={role === 'admin' ? '/admin' : '/trainer'}
+                  className="rounded-xl bg-primary text-primary-foreground hover:bg-brand px-5 h-10 inline-flex items-center text-sm font-semibold transition-colors whitespace-nowrap"
+                >
+                  {role === 'admin' ? 'لوحة الإدارة' : 'لوحة المدرب'}
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="rounded-xl px-3 h-10 inline-flex items-center gap-1.5 text-sm font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>خروج</span>
+                </button>
+              </>
+            ) : (
+              <StudentHeaderMenu />
+            )}
           </div>
 
           <button
@@ -127,23 +186,81 @@ export default function Header() {
                     {l.label}
                   </NavLink>
                 ))}
+
+                {isLoggedIn && !isStaff && (
+                  <>
+                    <div className="my-2 border-t border-border/60" />
+                    <Link
+                      to="/student/dashboard"
+                      onClick={() => setOpen(false)}
+                      className="block rounded-xl px-4 py-3 text-sm font-semibold text-primary hover:bg-secondary"
+                    >
+                      لوحة التحكم
+                    </Link>
+                    <Link
+                      to="/student/courses"
+                      onClick={() => setOpen(false)}
+                      className="block rounded-xl px-4 py-3 text-sm hover:bg-secondary"
+                    >
+                      دوراتي
+                    </Link>
+                    <Link
+                      to="/student/classroom"
+                      onClick={() => setOpen(false)}
+                      className="block rounded-xl px-4 py-3 text-sm hover:bg-secondary"
+                    >
+                      القاعة المباشرة
+                    </Link>
+                  </>
+                )}
               </nav>
 
               <div className="mt-4 space-y-2">
-                <Link
-                  to="/login"
-                  onClick={() => setOpen(false)}
-                  className="w-full rounded-xl bg-secondary text-foreground text-center px-5 h-11 inline-flex items-center justify-center text-sm font-semibold"
-                >
-                  تسجيل الدخول
-                </Link>
-                <Link
-                  to="/register"
-                  onClick={() => setOpen(false)}
-                  className="w-full rounded-xl bg-primary text-primary-foreground text-center px-5 h-11 inline-flex items-center justify-center text-sm font-semibold shadow-md"
-                >
-                  سجل الآن
-                </Link>
+                {!isLoggedIn ? (
+                  <>
+                    <Link
+                      to="/login"
+                      onClick={() => setOpen(false)}
+                      className="w-full rounded-xl bg-secondary text-foreground text-center px-5 h-11 inline-flex items-center justify-center text-sm font-semibold"
+                    >
+                      تسجيل الدخول
+                    </Link>
+                    <Link
+                      to="/register"
+                      onClick={() => setOpen(false)}
+                      className="w-full rounded-xl bg-primary text-primary-foreground text-center px-5 h-11 inline-flex items-center justify-center text-sm font-semibold shadow-md"
+                    >
+                      سجل الآن
+                    </Link>
+                  </>
+                ) : isStaff ? (
+                  <>
+                    <Link
+                      to={role === 'admin' ? '/admin' : '/trainer'}
+                      onClick={() => setOpen(false)}
+                      className="w-full rounded-xl bg-primary text-primary-foreground text-center px-5 h-11 inline-flex items-center justify-center text-sm font-semibold"
+                    >
+                      {role === 'admin' ? 'لوحة الإدارة' : 'لوحة المدرب'}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="w-full rounded-xl bg-red-50 text-red-600 px-5 h-11 inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer"
+                    >
+                      <LogOut className="h-4 w-4" />
+                      <span>تسجيل الخروج</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="w-full rounded-xl bg-red-50 text-red-600 px-5 h-11 inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer"
+                  >
+                    <LogOut className="h-4 w-4" />
+                    <span>تسجيل الخروج</span>
+                  </button>
+                )}
               </div>
             </motion.aside>
           </>

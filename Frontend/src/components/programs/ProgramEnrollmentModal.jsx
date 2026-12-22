@@ -17,11 +17,11 @@ import { toast } from '@/components/ui/use-toast';
 
 const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
-const DEFAULT_MOMO_NUMBER = import.meta.env.VITE_MOMO_NUMBER || '078XXXXXXX';
-const DEFAULT_MOMO_NAME = import.meta.env.VITE_MOMO_NAME || 'أحمد ياجيزا / منصة التدريب';
-const DEFAULT_BANK_ACCOUNT = import.meta.env.VITE_BANK_ACCOUNT || '2094574';
+const DEFAULT_MOMO_NUMBER = import.meta.env.VITE_MOMO_NUMBER || '0795919396';
+const DEFAULT_MOMO_NAME = import.meta.env.VITE_MOMO_NAME || 'Ahmed Yageza';
+const DEFAULT_BANK_ACCOUNT = import.meta.env.VITE_BANK_ACCOUNT || '3677995';
 const DEFAULT_BANK_NAME = import.meta.env.VITE_BANK_NAME || 'بنكك / التحويل البنكي';
-const DEFAULT_BANK_HOLDER = import.meta.env.VITE_BANK_HOLDER || 'إدارة المنصة التدريبية';
+const DEFAULT_BANK_HOLDER = import.meta.env.VITE_BANK_HOLDER || 'أحمد يقظة';
 
 const getStoredUserAndToken = () => {
   try {

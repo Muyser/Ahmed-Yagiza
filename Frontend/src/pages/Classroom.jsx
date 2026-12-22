@@ -6,15 +6,23 @@ import * as XLSX from 'xlsx';
 import {
   Video, VideoOff, Mic, MicOff, MessageSquare,
   Clock, Play, Square, ShieldCheck, FileText, Send,
-  Upload, Eye, EyeOff, Loader2, Paperclip,
+  Upload, Eye, EyeOff, Loader2, Paperclip, Target, AlertTriangle,
   Users, RefreshCw, Search, UserPlus, Hand, Shield,
   LayoutGrid, Info, Maximize2, Minimize2, MoreVertical,
   PhoneOff, X, ChevronUp, ChevronDown, ChevronLeft, ChevronRight,
-  Presentation, ZoomIn, ZoomOut, ExternalLink, Film, Pause, Volume2, VolumeX
+  Presentation, ZoomIn, ZoomOut, ExternalLink, Film, Pause, Volume2, VolumeX,
+  ScreenShare, ScreenShareOff, RotateCw
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from '@/components/ui/use-toast';
+
+// Focus Mode: while it is on, only important (error) messages are shown during the lesson
+let focusModeActive = false;
+const notify = (options) => {
+  if (focusModeActive && options?.variant !== 'destructive') return;
+  toast(options);
+};
 
 const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/+$/, '');
 const SOCKET_URL = API_URL.endsWith('/api') ? API_URL.slice(0, -4) : API_URL;
@@ -297,7 +305,7 @@ const docTypeLabelAr = (fileType = '') => {
 };
 
 // ===== Live room voice and cameras: one connection per person carries both =====
-function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStageClock }) {
+function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStageClock, onFocusAlert }) {
   const peersRef = useRef(new Map());
   const micTrackRef = useRef(null);
   const aliveRef = useRef(true);
@@ -307,6 +315,7 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
   const onMicLostRef = useRef(onMicLost);
   const onPeerStateRef = useRef(onPeerState);
   const onStageClockRef = useRef(onStageClock);
+  const onFocusAlertRef = useRef(onFocusAlert);
   const [cameraStreams, setCameraStreams] = useState({});
   // The video file the trainer is playing, sent live until the uploaded copy is ready
   const stageTracksRef = useRef({ id: '', audio: null, video: null });
@@ -322,6 +331,7 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
     onMicLostRef.current = onMicLost;
     onPeerStateRef.current = onPeerState;
     onStageClockRef.current = onStageClock;
+    onFocusAlertRef.current = onFocusAlert;
   });
 
   // Tells one person, or everyone, whether my camera and microphone are on
@@ -380,8 +390,10 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
   }, []);
 
   const setStageTracks = useCallback(
-    (next) => {
+    (next, onlyIfId) => {
       const previousId = stageTracksRef.current.id;
+      // A closing video must not stop a screen share that has already replaced it
+      if (!next && onlyIfId && previousId !== onlyIfId) return;
       stageTracksRef.current = next || { id: '', audio: null, video: null };
       sendStageVideo();
       if (previousId !== stageTracksRef.current.id) sendMyState();
@@ -405,6 +417,15 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
   }, []);
 
   const getMicTrack = useCallback(() => micTrackRef.current, []);
+
+  // A student tells only the trainer/admin about a possible screenshot or leaving the lesson
+  const alertHosts = useCallback((alert) => {
+    peersRef.current.forEach((peer, peerId) => {
+      if (['admin', 'trainer'].includes(peer.state?.role)) {
+        socketRef.current?.emit('voice:signal', { to: peerId, data: { focusAlert: alert } });
+      }
+    });
+  }, []);
 
   const setCameraTrack = useCallback(
     (track) => {
@@ -579,6 +600,13 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
       if (data.quality) {
         peer.quality = data.quality;
         tuneCameraQuality();
+        return;
+      }
+      if (data.focusAlert) {
+        // Only the trainer or admin receives these alerts
+        if (['admin', 'trainer'].includes(selfRef.current.role)) {
+          onFocusAlertRef.current?.({ ...data.focusAlert, user_key: peer.userKey || data.focusAlert.user_key });
+        }
         return;
       }
       if (!data.description) return;
@@ -780,6 +808,7 @@ function useRoomVoice(socket, sessionId, { self, onMicLost, onPeerState, onStage
     finishLiveStage,
     sendStageClock,
     getMicTrack,
+    alertHosts,
   };
 }
 
@@ -864,6 +893,7 @@ function StudentStageVideo({ fileUrl, liveStage, sync, muted, onNeedMute, onFile
           autoPlay
           playsInline
           muted={muted || !showLive}
+          disablePictureInPicture
           onPlaying={() => setLivePlaying(true)}
           style={style}
           className={`${className} ${showLive ? '' : '!hidden'}`}
@@ -913,7 +943,7 @@ function RemoteCamera({ stream, userKey, isLarge, setWatchQuality, className }) 
     setWatchQuality(userKey, !isVisible ? 'off' : isLarge ? 'high' : 'low');
   }, [stream, userKey, isVisible, isLarge, setWatchQuality]);
 
-  return <video ref={videoRef} autoPlay playsInline muted className={className} />;
+  return <video ref={videoRef} autoPlay playsInline muted disablePictureInPicture className={className} />;
 }
 
 const RECORDING_TYPES = [
@@ -964,7 +994,7 @@ async function createStageRecordingPicture(videoTrack, getStage) {
     const fit = Math.min(canvas.width / area.width, canvas.height / area.height);
     const width = area.width * fit;
     const height = area.height * fit;
-    context.fillStyle = '#16181c';
+    context.fillStyle = '#000000';
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(
       source,
@@ -1396,7 +1426,7 @@ function DocumentStageViewer({
       el.removeEventListener('playing', onPlaying);
       stream?.removeEventListener('addtrack', publish);
       stream?.getTracks().forEach((track) => track.stop());
-      onStageTracks?.(null);
+      onStageTracks?.(null, hostVideoUrl);
     };
   }, [docType, isVideoPresenter, hostVideoUrl, onStageTracks]);
 
@@ -2134,12 +2164,27 @@ export default function Classroom() {
   const [loading, setLoading] = useState(false);
   const [session, setSession] = useState(location.state?.session || null);
   const [roomCodeInput, setRoomCodeInput] = useState(location.state?.studentRoomKey || '');
+  // Set when the server says the session's time is over: the room is closed for good
+  const [roomClosedMessage, setRoomClosedMessage] = useState('');
   const [isAuthorized, setIsAuthorized] = useState(false);
   const [userRole, setUserRole] = useState(currentUser.role);
   const [hasFullAccess, setHasFullAccess] = useState(false);
 
   const isHost = userRole !== 'student' && hasFullAccess;
   const canControlStage = isHost && (userRole === 'admin' || userRole === 'trainer');
+
+  // Focus Mode (students): quiet notifications, lesson hidden when leaving the page, alerts to the trainer
+  const [focusMode, setFocusMode] = useState(false);
+  const [showFocusPrompt, setShowFocusPrompt] = useState(false);
+  const [isAwayCovered, setIsAwayCovered] = useState(false);
+  const [focusAlerts, setFocusAlerts] = useState({});
+  useEffect(() => {
+    focusModeActive = focusMode;
+    return () => {
+      // Leaving the classroom always brings notifications back
+      focusModeActive = false;
+    };
+  }, [focusMode]);
 
   const [participantSearch, setParticipantSearch] = useState('');
   const [isParticipantsExpanded, setIsParticipantsExpanded] = useState(true);
@@ -2156,6 +2201,82 @@ export default function Classroom() {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   const stageContainerRef = useRef(null);
+  // The whole stage (cameras + shared file/screen) can fill the screen like a YouTube video
+  const [isContentFullscreen, setIsContentFullscreen] = useState(false);
+  const [isSmallScreen, setIsSmallScreen] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches
+  );
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1023px)');
+    const onChange = () => setIsSmallScreen(query.matches);
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, []);
+
+  const [isPortrait, setIsPortrait] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(orientation: portrait)').matches
+  );
+  useEffect(() => {
+    const query = window.matchMedia('(orientation: portrait)');
+    const onChange = () => setIsPortrait(query.matches);
+    query.addEventListener?.('change', onChange);
+    return () => query.removeEventListener?.('change', onChange);
+  }, []);
+  // Turns the stage sideways with CSS when the phone cannot rotate by itself (iPhone, rotation lock)
+  const [rotateSideways, setRotateSideways] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsTimerRef = useRef(null);
+
+  // Full screen ended from outside (Back button, Esc, the browser's own bar)
+  useEffect(() => {
+    const onChange = () => {
+      if (!(document.fullscreenElement || document.webkitFullscreenElement)) {
+        setIsContentFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onChange);
+    document.addEventListener('webkitfullscreenchange', onChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onChange);
+      document.removeEventListener('webkitfullscreenchange', onChange);
+    };
+  }, []);
+
+  // While in full screen the page behind must not scroll; everything is restored on exit
+  useEffect(() => {
+    if (!isContentFullscreen) return undefined;
+    const html = document.documentElement;
+    const body = document.body;
+    const previous = [html.style.overflow, body.style.overflow];
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    return () => {
+      html.style.overflow = previous[0];
+      body.style.overflow = previous[1];
+      setRotateSideways(false);
+      try {
+        window.screen?.orientation?.unlock?.();
+      } catch {
+        // Not supported on this device
+      }
+    };
+  }, [isContentFullscreen]);
+
+  // Controls disappear after 3 seconds and come back on a tap, like YouTube
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    clearTimeout(controlsTimerRef.current);
+    controlsTimerRef.current = setTimeout(() => setControlsVisible(false), 3000);
+  }, []);
+  useEffect(() => {
+    if (isContentFullscreen) {
+      revealControls();
+    } else {
+      clearTimeout(controlsTimerRef.current);
+      setControlsVisible(true);
+    }
+    return () => clearTimeout(controlsTimerRef.current);
+  }, [isContentFullscreen, revealControls]);
   const [activeDocument, setActiveDocument] = useState(null);
   const activeDocumentRef = useRef(null);
   const [remoteStageFrame, setRemoteStageFrame] = useState(null);
@@ -2207,6 +2328,10 @@ export default function Classroom() {
   const screenVideoRef = useRef(null);
   const remoteScreenVideoRef = useRef(null);
   const screenStreamRef = useRef(null);
+  const screenShareIdRef = useRef('');
+  const screenShareBusyRef = useRef(false);
+  const stopScreenShareRef = useRef(null);
+  const [screenMuted, setScreenMuted] = useState(false);
   const remoteStreamRef = useRef(null);
   const peerConnectionsRef = useRef({});
   const socketRef = useRef(null);
@@ -2258,6 +2383,8 @@ export default function Classroom() {
     if (!msgItem || msgItem.senderRole === 'system') return;
     if (isChatOpenRef.current) return;
     setUnreadCount((prev) => prev + 1);
+    // Focus Mode: the message waits in the chat (counter only), no pop-up
+    if (focusModeActive) return;
     setIncomingToastMsg(msgItem);
     if (toastTimerRef.current) {
       clearTimeout(toastTimerRef.current);
@@ -2415,6 +2542,8 @@ export default function Classroom() {
   const presentFileOnStage = useCallback(
     async (fileItem) => {
       if (!canControlStageRef.current || !fileItem) return;
+      // Opening a file ends the screen share
+      if (isScreenSharingRef.current) await stopScreenShareRef.current?.();
       lastLocalDocOpenRef.current = Date.now();
       setRemoteStageFrame(null);
       latestStageFrameRef.current = null;
@@ -2435,7 +2564,7 @@ export default function Classroom() {
       };
       applyDocumentState(nextPayload);
       await syncDocumentToBackendAndRoom(nextPayload);
-      toast({
+      notify({
         title: 'تم عرض الملف للطلاب',
         description: nextPayload.file_name,
       });
@@ -2494,7 +2623,7 @@ export default function Classroom() {
     setRemoteStageFrame(null);
     latestStageFrameRef.current = null;
     await syncDocumentToBackendAndRoom(stopPayload);
-    toast({ title: 'تم إغلاق عرض الملف' });
+    notify({ title: 'تم إغلاق عرض الملف' });
   }, [activeDocument, syncDocumentToBackendAndRoom]);
 
   // A reopened camera always starts small again
@@ -2729,13 +2858,6 @@ export default function Classroom() {
       } else {
         socket.emit('session:request-stage-frame', { sessionId: id });
       }
-      if (!canControlStageRef.current && sessionRef.current?.screen_share?.is_sharing) {
-        socket.emit('session:request-screen-stream', {
-          sessionId: id,
-          viewer_id: currentUser._id,
-          viewer_name: currentUser.name,
-        });
-      }
     });
 
     socket.on('session:request-document-state', ({ requesterSocketId } = {}) => {
@@ -2902,32 +3024,14 @@ export default function Classroom() {
       if (!shareState) return;
       if (shareState.is_sharing) {
         setRemoteScreenShare(shareState);
-        if (!canControlStageRef.current) {
-          socket.emit('session:request-screen-stream', {
-            sessionId: id,
-            targetSocketId: payload?.presenterSocketId,
-            viewer_id: currentUser._id,
-            viewer_name: currentUser.name,
-          });
-        }
       } else {
         setRemoteScreenShare(null);
-        cleanupPeerConnections();
-        if (screenStreamRef.current) {
-          screenStreamRef.current.getTracks().forEach(track => track.stop());
-          screenStreamRef.current = null;
-        }
-        if (screenVideoRef.current) {
-          screenVideoRef.current.srcObject = null;
-        }
-        setIsScreenSharing(false);
       }
     });
 
     socket.on('session:request-screen-stream', ({ viewerSocketId } = {}) => {
-      if (canControlStageRef.current && isScreenSharingRef.current && viewerSocketId) {
-        createHostOfferForViewer(viewerSocketId);
-      }
+      // Screen video now travels with the cameras, nothing to do here
+      void viewerSocketId;
     });
 
     socket.on('session:webrtc-offer', async ({ fromSocketId, sdp } = {}) => {
@@ -3107,7 +3211,11 @@ export default function Classroom() {
         body: JSON.stringify({ room_code: codeToSend })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.message || 'فشل الانضمام إلى القاعة');
+      if (!res.ok) {
+        const joinError = new Error(data.message || 'فشل الانضمام إلى القاعة');
+        joinError.code = data.code || (res.status === 410 ? 'SESSION_ENDED' : '');
+        throw joinError;
+      }
       const joinedSession = data.session || data.data || session;
       setSession(joinedSession);
       const serverHostAccess =
@@ -3122,9 +3230,13 @@ export default function Classroom() {
       }
       setIsAuthorized(true);
       emitMediaState(false, false);
-      toast({ title: 'تم الدخول بنجاح', description: 'أهلاً بك في قاعة التدريب المباشر' });
+      notify({ title: 'تم الدخول بنجاح', description: 'أهلاً بك في قاعة التدريب المباشر' });
     } catch (err) {
-      toast({ title: 'خطأ في المصادقة', description: err.message, variant: 'destructive' });
+      if (err.code === 'SESSION_ENDED') {
+        setRoomClosedMessage(err.message);
+      } else {
+        notify({ title: 'خطأ في المصادقة', description: err.message, variant: 'destructive' });
+      }
     } finally {
       setLoading(false);
     }
@@ -3132,10 +3244,10 @@ export default function Classroom() {
 
   useEffect(() => {
     const initialPin = location.state?.studentRoomKey;
-    if (initialPin && !isAuthorized && id) {
+    if (initialPin && !isAuthorized && id && !roomClosedMessage) {
       handleJoinRoom(null, initialPin);
     }
-  }, [id, isAuthorized, location.state, handleJoinRoom]);
+  }, [id, isAuthorized, location.state, handleJoinRoom, roomClosedMessage]);
 
   useEffect(() => {
     if (!isVideoOn || !mediaStreamRef.current) return;
@@ -3160,6 +3272,7 @@ export default function Classroom() {
     finishLiveStage,
     sendStageClock,
     getMicTrack,
+    alertHosts,
   } = useRoomVoice(roomSocket, id, {
     self: {
       user_key: selfUserKey,
@@ -3170,6 +3283,17 @@ export default function Classroom() {
     onMicLost: () => {
       setIsAudioOn(false);
       emitMediaState(isVideoOnRef.current, false);
+    },
+    onFocusAlert: (alert) => {
+      const key = String(alert?.user_key || '');
+      if (!key) return;
+      setFocusAlerts((prev) => ({ ...prev, [key]: { type: alert.type, at: Date.now() } }));
+      notify({
+        title: alert.type === 'screenshot' ? 'تنبيه: محاولة لقطة شاشة' : 'تنبيه: طالب غادر شاشة الدرس',
+        description: `${alert.user_name || 'طالب'} — ${
+          alert.type === 'screenshot' ? 'ضغط زر لقطة الشاشة أثناء الدرس.' : 'انتقل إلى تطبيق أو صفحة أخرى.'
+        }`,
+      });
     },
     onStageClock: (clock) => {
       if (isVideoPresenterRef.current) return;
@@ -3200,6 +3324,79 @@ export default function Classroom() {
       });
     },
   });
+
+  // Ask the student once per session whether to turn on Focus Mode
+  useEffect(() => {
+    if (!isAuthorized || canControlStage || !id) return;
+    const saved = sessionStorage.getItem(`focus-mode-${id}`);
+    if (saved === 'on') setFocusMode(true);
+    else if (!saved) setShowFocusPrompt(true);
+  }, [isAuthorized, canControlStage, id]);
+
+  const chooseFocusMode = (enabled) => {
+    setFocusMode(enabled);
+    setShowFocusPrompt(false);
+    setIncomingToastMsg(null);
+    try {
+      sessionStorage.setItem(`focus-mode-${id}`, enabled ? 'on' : 'off');
+    } catch {
+      // Private browsing: the choice is just not remembered
+    }
+  };
+
+  // Browsers cannot block screenshots or screen recording. What a web page CAN do:
+  // hide the lesson when the student leaves the page, catch the Print Screen key on
+  // computers, and tell the trainer.
+  useEffect(() => {
+    if (!isAuthorized || canControlStage) return undefined;
+    const lastSent = {};
+    const tellTrainer = (type) => {
+      const now = Date.now();
+      if (now - (lastSent[type] || 0) < 30000) return;
+      lastSent[type] = now;
+      alertHosts({ type, user_key: selfUserKey, user_name: currentUser.name });
+    };
+    let awayTimer = null;
+    // reportable: the page is really hidden (another app or tab). A plain window blur
+    // (file picker, system pop-up) only covers the lesson and is not reported.
+    const onAway = (reportable = false) => {
+      if (!focusModeActive) return;
+      setIsAwayCovered(true);
+      clearTimeout(awayTimer);
+      if (reportable) awayTimer = setTimeout(() => tellTrainer('left'), 3000);
+    };
+    const onBlur = () => onAway(false);
+    const onBack = () => {
+      clearTimeout(awayTimer);
+      setIsAwayCovered(false);
+    };
+    const onVisibility = () => (document.hidden ? onAway(true) : onBack());
+    const onKey = (e) => {
+      if (e.key !== 'PrintScreen') return;
+      navigator.clipboard?.writeText(' ').catch(() => {});
+      tellTrainer('screenshot');
+      notify({
+        title: 'لقطات الشاشة غير مسموحة أثناء الدرس',
+        description: 'تم إبلاغ المدرب.',
+        variant: 'destructive',
+      });
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onBack);
+    window.addEventListener('keyup', onKey);
+    return () => {
+      clearTimeout(awayTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('focus', onBack);
+      window.removeEventListener('keyup', onKey);
+    };
+  }, [isAuthorized, canControlStage, alertHosts, selfUserKey, currentUser.name]);
+
+  useEffect(() => {
+    if (!focusMode) setIsAwayCovered(false);
+  }, [focusMode]);
 
   const closeCamera = () => {
     const stream = mediaStreamRef.current;
@@ -3242,7 +3439,7 @@ export default function Classroom() {
       setIsVideoOn(true);
       emitMediaState(true, isAudioOnRef.current);
     } catch (err) {
-      toast({
+      notify({
         title: 'تعذر تشغيل الكاميرا',
         description:
           err?.name === 'NotAllowedError'
@@ -3300,7 +3497,7 @@ export default function Classroom() {
 
   useEffect(() => {
     if (voiceError) {
-      toast({ title: 'الصوت غير متصل', description: voiceError, variant: 'destructive' });
+      notify({ title: 'الصوت غير متصل', description: voiceError, variant: 'destructive' });
     }
   }, [voiceError]);
 
@@ -3318,7 +3515,7 @@ export default function Classroom() {
       setIsAudioOn(true);
       emitMediaState(isVideoOnRef.current, true);
     } catch (err) {
-      toast({
+      notify({
         title: 'تعذر تشغيل الميكروفون',
         description:
           err?.name === 'NotAllowedError'
@@ -3346,7 +3543,7 @@ export default function Classroom() {
         raised: next,
       });
     }
-    toast({ title: next ? 'تم رفع اليد' : 'تم خفض اليد' });
+    notify({ title: next ? 'تم رفع اليد' : 'تم خفض اليد' });
   };
 
   const handleInvitePeople = () => {
@@ -3355,20 +3552,47 @@ export default function Classroom() {
       ? `انضم إلى الاجتماع (${session?.title || 'MeetHub'}) — رمز الدخول: ${pin}`
       : window.location.href;
     navigator.clipboard?.writeText(inviteText).catch(() => {});
-    toast({
+    notify({
       title: 'معلومات الدعوة',
       description: pin ? `تم نسخ رمز الدخول (${pin}) للحافظة.` : 'تم نسخ رابط الجلسة للحافظة.',
     });
   };
 
-  const handleToggleFullscreen = () => {
-    const target = stageContainerRef.current || document.documentElement;
-    if (!document.fullscreenElement) {
-      target.requestFullscreen?.().catch(() => {});
-    } else {
-      document.exitFullscreen?.().catch(() => {});
+  const handleToggleFullscreen = () => toggleContentFullscreen();
+
+  // Works on every device: the stage covers the screen itself (iPhone cannot make an area
+  // full screen), and where the browser allows it the browser bars are hidden too
+  function exitContentFullscreen() {
+    setIsContentFullscreen(false);
+    if (document.fullscreenElement || document.webkitFullscreenElement) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      Promise.resolve(exit?.call(document)).catch(() => {});
     }
-  };
+  }
+
+  function toggleContentFullscreen() {
+    if (isContentFullscreen) {
+      exitContentFullscreen();
+      return;
+    }
+    setIsContentFullscreen(true);
+    setRotateSideways(false);
+    const turnSideways = () => {
+      const orientation = window.screen?.orientation;
+      if (!orientation?.lock) {
+        setRotateSideways(true);
+        return;
+      }
+      orientation.lock('landscape').catch(() => setRotateSideways(true));
+    };
+    const root = document.documentElement;
+    const request = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (!request) {
+      turnSideways();
+      return;
+    }
+    Promise.resolve(request.call(root, { navigationUI: 'hide' })).then(turnSideways, turnSideways);
+  }
 
   const syncScreenShareBackend = async (sharing, shareType = 'screen') => {
     const screenSharePayload = {
@@ -3400,14 +3624,15 @@ export default function Classroom() {
   };
 
   const stopScreenShare = async (notifyServer = true) => {
-    cleanupPeerConnections();
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(track => track.stop());
-      screenStreamRef.current = null;
-    }
-    if (screenVideoRef.current) {
-      screenVideoRef.current.srcObject = null;
-    }
+    const stream = screenStreamRef.current;
+    screenStreamRef.current = null;
+    stream?.getTracks().forEach((track) => {
+      track.onended = null;
+      track.stop();
+    });
+    if (screenVideoRef.current) screenVideoRef.current.srcObject = null;
+    if (screenShareIdRef.current) setStageTracks(null, screenShareIdRef.current);
+    screenShareIdRef.current = '';
     setIsScreenSharing(false);
     setRemoteScreenShare(null);
     if (notifyServer) {
@@ -3418,12 +3643,52 @@ export default function Classroom() {
       }
     }
   };
+  stopScreenShareRef.current = stopScreenShare;
 
-  useEffect(() => {
-    if (isScreenSharing && screenVideoRef.current && screenStreamRef.current) {
-      screenVideoRef.current.srcObject = screenStreamRef.current;
+  const startScreenShare = async () => {
+    if (!canControlStage || screenShareBusyRef.current || isScreenSharingRef.current) return;
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      notify({
+        title: 'مشاركة الشاشة غير مدعومة',
+        description: 'شارك الشاشة من متصفح Chrome أو Edge على الكمبيوتر.',
+        variant: 'destructive',
+      });
+      return;
     }
-  }, [isScreenSharing]);
+    screenShareBusyRef.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        // "Entire screen" opens first in the picker; window and tab stay available
+        video: { frameRate: { ideal: 15, max: 30 }, displaySurface: 'monitor' },
+        audio: true,
+        monitorTypeSurfaces: 'include',
+        systemAudio: 'include',
+        selfBrowserSurface: 'exclude',
+        surfaceSwitching: 'include',
+      });
+      const [video] = stream.getVideoTracks();
+      const [audio = null] = stream.getAudioTracks();
+      // Sharp text matters more than smooth motion on a shared screen
+      if ('contentHint' in video) video.contentHint = 'detail';
+      if (activeDocumentRef.current?.is_presenting) await closePresentedDocument();
+      screenStreamRef.current = stream;
+      screenShareIdRef.current = `screen:${Date.now()}`;
+      setStageTracks({ id: screenShareIdRef.current, audio, video });
+      setIsScreenSharing(true);
+      // "Stop sharing" in the browser bar also ends it here
+      video.onended = () => stopScreenShare();
+      syncScreenShareBackend(true, 'screen').catch((err) =>
+        console.warn('تعذر حفظ حالة مشاركة الشاشة في الخادم:', err)
+      );
+      notify({ title: 'بدأت مشاركة الشاشة', description: 'الطلاب يشاهدون شاشتك الآن.' });
+    } catch (err) {
+      if (err?.name !== 'NotAllowedError') {
+        notify({ title: 'تعذرت مشاركة الشاشة', description: err?.message, variant: 'destructive' });
+      }
+    } finally {
+      screenShareBusyRef.current = false;
+    }
+  };
 
   useEffect(() => {
     let interval = null;
@@ -3433,7 +3698,7 @@ export default function Classroom() {
       }, 1000);
     } else if (timeLeft === 0 && isTimerRunning) {
       setIsTimerRunning(false);
-      toast({ title: 'انتهى الوقت!', description: 'انتهى وقت التمرين المخصص للمهارة.' });
+      notify({ title: 'انتهى الوقت!', description: 'انتهى وقت التمرين المخصص للمهارة.' });
     }
     return () => clearInterval(interval);
   }, [isTimerRunning, timeLeft]);
@@ -3520,7 +3785,7 @@ export default function Classroom() {
   const startRecording = async () => {
     if (!canControlStage || recordingRef.current || recordingBusyRef.current) return;
     if (!navigator.mediaDevices?.getDisplayMedia || !window.MediaRecorder) {
-      toast({
+      notify({
         title: 'التسجيل غير مدعوم في هذا المتصفح',
         description: 'استخدم Google Chrome أو Microsoft Edge على الكمبيوتر لتسجيل منطقة العرض فقط.',
         variant: 'destructive',
@@ -3588,7 +3853,7 @@ export default function Classroom() {
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 60000);
-        toast({ title: 'تم حفظ التسجيل', description: 'تم تحميل ملف الفيديو بنجاح على جهازك.' });
+        notify({ title: 'تم حفظ التسجيل', description: 'تم تحميل ملف الفيديو بنجاح على جهازك.' });
       };
       // "Stop sharing" in the browser bar also saves the video
       videoTrack.addEventListener('ended', stopRecording);
@@ -3600,7 +3865,7 @@ export default function Classroom() {
       // Keep the teaching area fully visible while recording
       setShowHostToolbar(false);
       setTimeout(() => stageContainerRef.current?.scrollIntoView({ block: 'center' }), 100);
-      toast({
+      notify({
         title: 'بدء التسجيل',
         description: 'يتم تسجيل منطقة العرض فقط. اضغط زر الإيقاف الأحمر في الأعلى لحفظ الفيديو.',
       });
@@ -3608,7 +3873,7 @@ export default function Classroom() {
       picture?.stop();
       stream?.getTracks().forEach((track) => track.stop());
       recordingRef.current = null;
-      toast({
+      notify({
         title: 'لم يبدأ التسجيل',
         description:
           err?.name === 'NotAllowedError' ? 'لم يتم منح إذن التسجيل.' : err?.message,
@@ -3623,7 +3888,7 @@ export default function Classroom() {
     e.preventDefault();
     if (!newMessage.trim()) return;
     if (!isChatEnabled && !canControlStage) {
-      toast({ title: 'الدردشة مغلقة', description: 'تم تعطيل الدردشة المؤقتة من قبل المدرب.', variant: 'destructive' });
+      notify({ title: 'الدردشة مغلقة', description: 'تم تعطيل الدردشة المؤقتة من قبل المدرب.', variant: 'destructive' });
       return;
     }
     const textToSend = newMessage.trim();
@@ -3667,7 +3932,7 @@ export default function Classroom() {
         });
       }
     } catch (err) {
-      toast({ title: 'تعذر الإرسال', description: err.message, variant: 'destructive' });
+      notify({ title: 'تعذر الإرسال', description: err.message, variant: 'destructive' });
     }
   };
 
@@ -3689,16 +3954,16 @@ export default function Classroom() {
           is_chat_enabled: updatedFields.is_chat_enabled,
         });
       }
-      toast({ title: 'تم التحديث بنجاح' });
+      notify({ title: 'تم التحديث بنجاح' });
     } catch (err) {
-      toast({ title: 'خطأ', description: err.message, variant: 'destructive' });
+      notify({ title: 'خطأ', description: err.message, variant: 'destructive' });
     }
   };
 
   const handleFileUpload = async (e, openImmediatelyOnStage = false) => {
     if (!canControlStage && openImmediatelyOnStage) return;
     if (!isChatEnabled && !canControlStage) {
-      toast({ title: 'الدردشة مغلقة', description: 'تم تعطيل الدردشة المؤقتة من قبل المدرب.', variant: 'destructive' });
+      notify({ title: 'الدردشة مغلقة', description: 'تم تعطيل الدردشة المؤقتة من قبل المدرب.', variant: 'destructive' });
       return;
     }
     const file = e.target.files?.[0];
@@ -3786,7 +4051,7 @@ export default function Classroom() {
         });
       }
     } catch (err) {
-      toast({ title: 'خطأ في الرفع', description: err.message, variant: 'destructive' });
+      notify({ title: 'خطأ في الرفع', description: err.message, variant: 'destructive' });
     } finally {
       setUploadingFile(false);
       e.target.value = '';
@@ -3820,11 +4085,18 @@ export default function Classroom() {
 
   if (!isAuthorized) {
     return (
-      <div className="min-h-screen bg-[#f1f3f6] flex items-center justify-center p-4 text-right" dir="rtl">
+      <div className="min-h-screen bg-black flex items-center justify-center p-4 text-right" dir="rtl">
         <div className="bg-white rounded-3xl border border-slate-200 max-w-md w-full p-8 shadow-sm space-y-6">
           <div className="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
             <ShieldCheck className="w-7 h-7" />
           </div>
+          {roomClosedMessage ? (
+            <div role="alert" className="text-center space-y-2">
+              <h2 className="text-lg font-extrabold text-slate-900">انتهت هذه الجلسة</h2>
+              <p className="text-sm text-slate-600 leading-relaxed">{roomClosedMessage}</p>
+            </div>
+          ) : (
+          <>
           <div className="text-center space-y-2">
             <h2 className="text-lg font-extrabold text-slate-900">بوابة الدخول إلى MeetHub</h2>
             <p className="text-xs text-slate-500">أدخل رمز الدخول (PIN Code) للانضمام إلى الجلسة المباشرة.</p>
@@ -3846,6 +4118,8 @@ export default function Classroom() {
               دخول القاعة الآن
             </Button>
           </form>
+          </>
+          )}
           <Button variant="ghost" onClick={() => navigate(-1)} className="w-full text-xs text-slate-500">
             العودة للخلف
           </Button>
@@ -3912,7 +4186,10 @@ export default function Classroom() {
     });
   })();
 
-  const filteredParticipants = participantTiles.filter((p) => {
+  // The participants list shows only students who are in the room now (no admin or trainer)
+  const liveStudentTiles = participantTiles.filter((p) => !p.isMemberHost);
+
+  const filteredParticipants = liveStudentTiles.filter((p) => {
     const q = participantSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -3925,9 +4202,41 @@ export default function Classroom() {
   // Trainer/admin cameras are large on top, student cameras are small at the bottom
   const hostCameras = openCameraMembers.filter((tile) => tile.isMemberHost);
   const studentCameras = openCameraMembers.filter((tile) => !tile.isMemberHost);
-  const hasActiveScreenShare = Boolean(isScreenSharing || remoteScreenShare?.is_sharing);
+  const liveScreen = liveStage?.id.startsWith('screen:') ? liveStage : null;
+  const hasActiveScreenShare = Boolean(isScreenSharing || liveScreen);
+  const canShareScreen = canControlStage && Boolean(navigator.mediaDevices?.getDisplayMedia);
   const hasActiveDocument = Boolean(activeDocument?.is_presenting);
   const hasSharedContent = hasActiveDocument || hasActiveScreenShare;
+  // Not while you share your own screen: there is nothing to watch on your side
+  const canWatchFullscreen = hasActiveDocument || (hasActiveScreenShare && !isScreenSharing);
+  // Full screen on a phone: face and file share the screen half and half
+  const isPhoneFullscreen = isContentFullscreen && isSmallScreen;
+  // Phone held upright but the screen could not rotate: turn the stage sideways ourselves
+  const isRotated = isPhoneFullscreen && isPortrait && rotateSideways;
+  const showSideBySide =
+    isContentFullscreen && hostCameras.length > 0 && hasSharedContent && (!isPhoneFullscreen || !isPortrait || isRotated);
+  // Face beside a file (computer, or full screen): the file gets 65%, the face 35%.
+  // The "enlarge trainer" button still makes the face bigger outside full screen.
+  const isFaceBesideFile =
+    hostCameras.length > 0 && hasSharedContent && (showSideBySide || (!isContentFullscreen && !isSmallScreen));
+  const faceEnlarged = spotlightMode && !isContentFullscreen;
+  const splitFileLarge = isFaceBesideFile && !faceEnlarged;
+  const stageFullscreenStyle = !isContentFullscreen
+    ? undefined
+    : isRotated
+    ? {
+        position: 'fixed',
+        top: 0,
+        left: '100vw',
+        width: '100dvh',
+        height: '100vw',
+        transform: 'rotate(90deg)',
+        transformOrigin: 'top left',
+        zIndex: 9999,
+        minHeight: 0,
+        margin: 0,
+      }
+    : { position: 'fixed', inset: 0, width: '100vw', height: '100dvh', zIndex: 9999, minHeight: 0, margin: 0 };
   const displayedPage = Math.max(1, Number(activeDocument?.page) || 1);
   const totalPagesCount = Math.max(1, Number(activeDocument?.total_pages) || 1);
 
@@ -3943,9 +4252,12 @@ export default function Classroom() {
 
     return (
       <div className="absolute inset-0 flex flex-col bg-[#060a14] rounded-2xl border border-[#252b38] overflow-hidden">
-        <div className="bg-[#0d1322] border-b border-[#1e2638] px-2 sm:px-4 py-2 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-100 shrink-0">
+        <div className={`bg-[#0d1322] border-b border-[#1e2638] px-2 sm:px-4 py-2 sm:py-2.5 flex-wrap items-center justify-between gap-2 text-xs text-slate-100 shrink-0 ${
+          isContentFullscreen && !canControlStage ? 'hidden' : 'flex'
+        }`}>
           <div className="flex items-center gap-2">
-            {hasPagination ? (
+            {/* Only the admin or trainer moves between pages; students just follow */}
+            {!canControlStage ? null : hasPagination ? (
               <div className="flex items-center gap-1.5 bg-[#151d30] border border-[#27324a] rounded-full px-2.5 py-1">
                 <button
                   type="button"
@@ -4068,7 +4380,7 @@ export default function Classroom() {
             onPageChange={changePresentedPage}
             onPublishStageFrame={publishStageFrame}
             remoteStageFrame={remoteStageFrame}
-            liveStage={liveStage}
+            liveStage={liveStage?.id.startsWith('screen:') ? null : liveStage}
             isVideoPresenter={isVideoPresenter}
             onStageTracks={setStageTracks}
             onStageFileReady={finishLiveStage}
@@ -4098,6 +4410,8 @@ export default function Classroom() {
       ? isExpanded
         ? 'object-contain'
         : 'object-cover'
+      : isPhoneFullscreen && hasSharedContent
+      ? 'object-cover'
       : hasSharedContent
       ? 'object-contain lg:object-cover'
       : 'object-contain';
@@ -4165,7 +4479,7 @@ export default function Classroom() {
   };
 
   return (
-    <div className="h-[100dvh] overflow-hidden lg:h-auto lg:min-h-screen lg:overflow-visible bg-[#f1f3f6] text-slate-900 flex flex-col justify-between text-right select-none" dir="rtl">
+    <div className="h-[100dvh] overflow-hidden lg:h-auto lg:min-h-screen lg:overflow-visible bg-black text-slate-900 flex flex-col justify-between text-right select-none" dir="rtl">
       <header className="bg-white border-b border-slate-200/80 px-3 sm:px-6 h-14 flex items-center justify-between gap-2 sm:gap-3 shrink-0">
         <div className="flex items-center gap-3 shrink-0">
           <div className="w-9 h-9 rounded-xl bg-blue-600 text-white flex items-center justify-center shadow-sm">
@@ -4189,6 +4503,21 @@ export default function Classroom() {
             >
               <Square className="w-3 h-3 fill-current" />
               <span>إيقاف التسجيل</span>
+            </button>
+          )}
+          {!canControlStage && (
+            <button
+              type="button"
+              onClick={() => chooseFocusMode(!focusMode)}
+              title={focusMode ? 'إيقاف وضع التركيز' : 'تشغيل وضع التركيز'}
+              className={`h-8 px-2.5 shrink-0 rounded-full border text-[11px] font-bold flex items-center gap-1.5 transition cursor-pointer ${
+                focusMode
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-slate-100 border-slate-200/70 text-slate-600 hover:bg-slate-200/70'
+              }`}
+            >
+              <Target className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{focusMode ? 'التركيز مفعّل' : 'وضع التركيز'}</span>
             </button>
           )}
           <VoiceStatus getVoiceStats={getVoiceStats} />
@@ -4218,7 +4547,7 @@ export default function Classroom() {
               >
                 <span className="flex items-center gap-2 font-extrabold text-sm text-slate-900">
                   <Users className="w-4 h-4 text-blue-600" />
-                  <span>المشاركون ({participantTiles.length})</span>
+                  <span>المشاركون ({liveStudentTiles.length})</span>
                 </span>
                 {isParticipantsExpanded ? (
                   <ChevronUp className="w-4 h-4 text-slate-500" />
@@ -4271,6 +4600,18 @@ export default function Classroom() {
                                 {member.isHandRaised && (
                                   <span className="text-amber-500 text-xs shrink-0" title="رافع اليد">✋</span>
                                 )}
+                                {canControlStage && focusAlerts[member.key] && (
+                                  <span
+                                    className="shrink-0"
+                                    title={
+                                      focusAlerts[member.key].type === 'screenshot'
+                                        ? 'حاول أخذ لقطة شاشة'
+                                        : 'غادر شاشة الدرس'
+                                    }
+                                  >
+                                    <AlertTriangle className="w-3.5 h-3.5 text-rose-500" />
+                                  </span>
+                                )}
                               </div>
                               <div className="text-[11px] text-slate-500 truncate">
                                 {roleLabelAr(member.role, member.isMemberHost)}
@@ -4297,28 +4638,46 @@ export default function Classroom() {
                 </>
               )}
             </div>
-            <button
-              type="button"
-              onClick={handleInvitePeople}
-              className="w-full h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4 text-slate-600" />
-              <span>دعوة أشخاص</span>
-            </button>
+            {/* Only the trainer or admin can invite people; students do not see this button */}
+            {canControlStage && (
+              <button
+                type="button"
+                onClick={handleInvitePeople}
+                className="w-full h-10 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-800 text-xs font-bold flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 text-slate-600" />
+                <span>دعوة أشخاص</span>
+              </button>
+            )}
           </aside>
         )}
 
         <div className="flex-1 flex flex-col gap-3 min-w-0">
           <div
             ref={stageContainerRef}
+            style={stageFullscreenStyle}
+            onPointerDown={isContentFullscreen ? revealControls : undefined}
+            onPointerMove={isContentFullscreen ? revealControls : undefined}
+            onContextMenu={canControlStage ? undefined : (e) => e.preventDefault()}
+            onDragStart={canControlStage ? undefined : (e) => e.preventDefault()}
             className={`w-full flex-1 ${
               hostCameras.length > 0 && hasSharedContent
                 ? 'min-h-[480px]'
                 : 'min-h-[320px] lg:min-h-[460px]'
-            } lg:flex-none lg:h-[calc(100vh-160px)] bg-[#16181c] rounded-2xl border border-slate-800/80 relative overflow-hidden flex flex-col p-1.5 sm:p-2.5 gap-1.5 sm:gap-2.5`}
+            } lg:flex-none lg:h-[calc(100vh-160px)] bg-black rounded-2xl border border-slate-800/80 relative overflow-hidden flex flex-col p-1.5 sm:p-2.5 gap-1.5 sm:gap-2.5 ${
+              isContentFullscreen ? '!rounded-none !border-0 !p-0 !gap-1' : ''
+            }`}
           >
-            {/* Large screens: camera and document side by side, same size. Small screens: stacked */}
-            <div className="flex-1 min-h-0 w-full flex flex-col lg:flex-row gap-1.5 sm:gap-2.5">
+            {/* Large screens and full screen: camera and document side by side. Small screens: stacked */}
+            <div
+              className={`flex-1 min-h-0 w-full flex ${isContentFullscreen ? 'gap-1' : 'gap-1.5 sm:gap-2.5'} ${
+                showSideBySide
+                  ? 'flex-row'
+                  : isContentFullscreen
+                  ? 'flex-col'
+                  : 'flex-col lg:flex-row'
+              }`}
+            >
             {hostCameras.length > 0 && (
               <section
                 className={`basis-0 min-h-0 min-w-0 grid auto-rows-fr gap-2 ${
@@ -4328,7 +4687,7 @@ export default function Classroom() {
                     ? 'grid-cols-2 lg:grid-cols-1'
                     : 'grid-cols-2'
                 }`}
-                style={{ flexGrow: spotlightMode ? 2 : 1 }}
+                style={{ flexGrow: splitFileLarge ? 35 : faceEnlarged ? 2 : 1 }}
               >
                 {hostCameras.map((camTile) => renderCameraCard(camTile))}
               </section>
@@ -4336,6 +4695,8 @@ export default function Classroom() {
 
             {(hasSharedContent || hostCameras.length === 0) && (
             <div
+              style={splitFileLarge ? { flexGrow: 65 } : undefined}
+              onDoubleClick={canWatchFullscreen ? toggleContentFullscreen : undefined}
               className={`flex-1 basis-0 min-w-0 flex items-center justify-center rounded-xl relative overflow-hidden ${
                 hasActiveDocument || hasActiveScreenShare
                   ? 'w-full min-h-0 bg-[#060a14]'
@@ -4347,26 +4708,58 @@ export default function Classroom() {
               ) : hasActiveScreenShare ? (
                 <div className="w-full h-full flex items-center justify-center relative">
                   {isScreenSharing ? (
-                    <video
-                      ref={screenVideoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      className="w-full h-full object-contain rounded-lg"
-                    />
+                    // No preview of your own screen: it would repeat itself inside itself
+                    <div className="text-center space-y-3 px-4">
+                      <div className="w-16 h-16 rounded-full bg-emerald-600/20 text-emerald-400 flex items-center justify-center mx-auto">
+                        <ScreenShare className="w-8 h-8" />
+                      </div>
+                      <p className="text-white text-base sm:text-lg font-bold">أنت تشارك شاشتك مع الطلاب</p>
+                      <p className="text-slate-400 text-xs sm:text-sm">
+                        الطلاب يشاهدون شاشتك الآن. انتقل إلى النافذة التي تريد عرضها.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => stopScreenShare()}
+                        className="h-10 px-5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer"
+                      >
+                        <ScreenShareOff className="w-4 h-4" />
+                        <span>إيقاف المشاركة</span>
+                      </button>
+                    </div>
                   ) : (
-                    <video
-                      ref={remoteScreenVideoRef}
-                      autoPlay
-                      playsInline
-                      muted
-                      controls
-                      className="w-full h-full object-contain rounded-lg"
+                    <StudentStageVideo
+                      fileUrl=""
+                      liveStage={liveScreen}
+                      sync={videoSyncState}
+                      muted={screenMuted}
+                      onNeedMute={() => setScreenMuted(true)}
+                      className="w-full h-full object-contain rounded-lg bg-black"
                     />
                   )}
-                  <span className="absolute top-2 right-2 bg-emerald-600/90 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold">
-                    مشاركة الشاشة نشطة (HD)
-                  </span>
+                  <div className="absolute top-2 right-2 flex items-center gap-2">
+                    <span className="bg-emerald-600/90 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold">
+                      {isScreenSharing ? 'أنت تشارك شاشتك الآن' : 'مشاركة الشاشة'}
+                    </span>
+                    {isScreenSharing ? (
+                      <button
+                        type="button"
+                        onClick={() => stopScreenShare()}
+                        className="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ScreenShareOff className="w-3.5 h-3.5" />
+                        <span>إيقاف المشاركة</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setScreenMuted((prev) => !prev)}
+                        className="bg-slate-900/85 hover:bg-slate-800 text-white px-2.5 py-0.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {screenMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                        <span>{screenMuted ? 'تشغيل الصوت' : 'كتم الصوت'}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : (
                 !isTimerRunning && (
@@ -4393,6 +4786,16 @@ export default function Classroom() {
                         <Video className="w-4 h-4" />
                         <span>تشغيل الكاميرا</span>
                       </button>
+                      {canShareScreen && (
+                        <button
+                          type="button"
+                          onClick={startScreenShare}
+                          className="h-10 px-4 rounded-xl bg-slate-700 hover:bg-slate-600 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition cursor-pointer"
+                        >
+                          <ScreenShare className="w-4 h-4" />
+                          <span>مشاركة الشاشة</span>
+                        </button>
+                      )}
                       {canControlStage && (
                         <label className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition cursor-pointer">
                           <Upload className="w-4 h-4" />
@@ -4414,11 +4817,11 @@ export default function Classroom() {
 
             </div>
 
-            {studentCameras.length > 0 && (
+            {studentCameras.length > 0 && !isPhoneFullscreen && (
               <section
                 className={
                   showAllStudents
-                    ? 'absolute inset-0 z-20 bg-[#16181c] p-2 grid gap-2 content-start overflow-y-auto grid-cols-[repeat(auto-fill,minmax(150px,1fr))] lg:grid-cols-[repeat(auto-fill,minmax(220px,1fr))]'
+                    ? 'absolute inset-0 z-20 bg-black p-2 grid gap-2 content-start overflow-y-auto grid-cols-[repeat(auto-fill,minmax(150px,1fr))] lg:grid-cols-[repeat(auto-fill,minmax(220px,1fr))]'
                     : 'w-full shrink-0 flex gap-2 overflow-x-auto'
                 }
                 aria-label="كاميرات الطلاب"
@@ -4441,6 +4844,45 @@ export default function Classroom() {
                 )}
                 {studentCameras.map((camTile) => renderCameraCard(camTile, true))}
               </section>
+            )}
+
+            {(canWatchFullscreen || hostCameras.length > 0) && (
+              <div
+                className={`absolute left-3 z-30 flex items-center gap-2 transition-opacity duration-300 ${
+                  studentCameras.length > 0 && !showAllStudents && !isPhoneFullscreen ? 'bottom-[76px] sm:bottom-[104px]' : 'bottom-3'
+                } ${isContentFullscreen && !controlsVisible ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+              >
+              <button
+                type="button"
+                onClick={toggleContentFullscreen}
+                title={isContentFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'}
+                aria-label={isContentFullscreen ? 'الخروج من ملء الشاشة' : 'ملء الشاشة'}
+                className="h-10 px-3 rounded-full bg-black/70 hover:bg-black/90 text-white border border-white/15 backdrop-blur-sm flex items-center gap-1.5 text-xs font-bold shadow-lg transition cursor-pointer"
+              >
+                {isContentFullscreen ? <Minimize2 className="w-5 h-5" /> : <Maximize2 className="w-5 h-5" />}
+                <span className="hidden sm:inline">{isContentFullscreen ? 'تصغير' : 'ملء الشاشة'}</span>
+              </button>
+              {/* Upright phone: switch between sideways and upright by hand */}
+              {isPhoneFullscreen && isPortrait && (
+                <button
+                  type="button"
+                  onClick={() => setRotateSideways((prev) => !prev)}
+                  title={isRotated ? 'عرض عمودي' : 'عرض أفقي'}
+                  aria-label={isRotated ? 'عرض عمودي' : 'عرض أفقي'}
+                  className="h-10 w-10 rounded-full bg-black/70 hover:bg-black/90 text-white border border-white/15 backdrop-blur-sm flex items-center justify-center shadow-lg transition cursor-pointer"
+                >
+                  <RotateCw className="w-5 h-5" />
+                </button>
+              )}
+              </div>
+            )}
+
+            {isAwayCovered && (
+              <div className="absolute inset-0 z-40 bg-[#0b0d12] flex flex-col items-center justify-center gap-2 text-center px-6">
+                <EyeOff className="w-8 h-8 text-slate-400" />
+                <p className="text-white font-bold text-sm">محتوى الدرس مخفي</p>
+                <p className="text-slate-400 text-xs">عد إلى هذه الصفحة لمتابعة الدرس.</p>
+              </div>
             )}
 
             {isTimerRunning && (
@@ -4563,6 +5005,47 @@ export default function Classroom() {
           )}
         </div>
       </main>
+
+      {showFocusPrompt && !canControlStage && (
+        <div
+          role="dialog"
+          aria-labelledby="focus-mode-title"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm bg-white border border-slate-200 rounded-2xl shadow-2xl p-4 space-y-3"
+        >
+          <div className="flex items-start gap-3">
+            <span className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+              <Target className="w-5 h-5" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <h3 id="focus-mode-title" className="text-sm font-extrabold text-slate-900">
+                فعّل وضع التركيز؟
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                يكتم تنبيهات المنصة والرسائل المنبثقة أثناء الدرس، وتعود تلقائياً عند مغادرة القاعة.
+              </p>
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                لكتم إشعارات التطبيقات الأخرى، فعّل «عدم الإزعاج» في هاتفك أو جهازك.
+              </p>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => chooseFocusMode(true)}
+              className="flex-1 h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+            >
+              تفعيل وضع التركيز
+            </button>
+            <button
+              type="button"
+              onClick={() => chooseFocusMode(false)}
+              className="h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+            >
+              ليس الآن
+            </button>
+          </div>
+        </div>
+      )}
 
       {soundBlocked && (
         <button
@@ -4812,6 +5295,20 @@ export default function Classroom() {
           >
             {isVideoOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
           </button>
+          {canShareScreen && (
+            <button
+              type="button"
+              onClick={() => (isScreenSharing ? stopScreenShare() : startScreenShare())}
+              title={isScreenSharing ? 'إيقاف مشاركة الشاشة' : 'مشاركة الشاشة'}
+              className={`hidden sm:flex w-11 h-11 rounded-full items-center justify-center transition cursor-pointer ${
+                isScreenSharing
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-slate-200/80 hover:bg-slate-300/80 text-slate-800'
+              }`}
+            >
+              {isScreenSharing ? <ScreenShareOff className="w-5 h-5" /> : <ScreenShare className="w-5 h-5" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={handleLeaveRoom}
